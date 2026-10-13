@@ -29,6 +29,7 @@ import { fireTriggers } from './TriggerSystem.js';
 import { hasLineOfSight } from '../entities/behaviors/RangedBehavior.js';
 import { onHeroKill, passiveFlatDamageReduction } from '../gameplay/heroPassives.js';
 import { dirTo, flankMultiplier } from '../gameplay/flanking.js';
+import { onRelicKill, relicDamageTakenMul } from '../gameplay/relics.js';
 
 export class CombatSystem {
   /**
@@ -216,6 +217,10 @@ export class CombatSystem {
       if (target.damageReduction > 0) {
         finalDamage = Math.max(1, Math.round(finalDamage * (1 - target.damageReduction)));
       }
+      if (attacker.kind === 'enemy') {
+        const relicMul = relicDamageTakenMul(target);
+        if (relicMul !== 1) finalDamage = Math.max(1, Math.round(finalDamage * relicMul));
+      }
     }
     // A graze lands for reduced damage (never a crit).
     if (graze) finalDamage = Math.max(1, Math.round(finalDamage * (c.grazeDamage ?? 0.5)));
@@ -333,6 +338,8 @@ export class CombatSystem {
 
     if (entity.kind === 'enemy' && killer && killer.kind === 'player') {
       onHeroKill(killer, { kind: killer._lastAttackKind || 'melee' });
+      const relicHeal = onRelicKill(killer);
+      if (relicHeal > 0) this.bus.emit('entity:healed', { entity: killer, amount: relicHeal, source: 'relic' });
       // Pre-roll gold for deterministic credit.
       const [gMin, gMax] = entity.goldDrop || [0, 0];
       entity._rolledGold = this.rng.randInt(gMin, gMax);

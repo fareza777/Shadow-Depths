@@ -17,6 +17,7 @@ import { Equipment } from '../../src/items/Equipment.js';
 import { DEFAULT_BALANCE, mergeBalance } from '../../src/config/balance.js';
 import { TILE } from '../../src/config/constants.js';
 import { applyDescendTransition } from '../../src/core/DescendFlow.js';
+import { rollRelicChoices, grantRelic } from '../../src/gameplay/relics.js';
 import { loadSetDefs } from '../../src/items/Sets.js';
 import { loadRecipes } from '../../src/items/Crafting.js';
 import { repairItemDefStats } from '../../src/items/canonicalStats.js';
@@ -75,6 +76,7 @@ export function warpTo(scene, floorIndex) {
   while (scene.dungeon.currentIndex < floorIndex) {
     const next = scene.dungeon.descend();
     if (applyDescendTransition(scene, next) !== 'ok') return false;
+    scene._emitFloorEntered(scene.dungeon.currentIndex, scene.floor);
   }
   scene.lighting.compute(scene.floor, scene.player, scene.player.torchRadius || 5);
   return true;
@@ -114,6 +116,24 @@ function outfit(scene, floorIndex) {
   if (potion) for (let i = 0; i < 3; i++) {
     const it = scene.itemFactory.create(potion.id, 1);
     if (it) p.inventory.add(it);
+  }
+}
+
+/**
+ * One relic per boss already behind the player (opt-in: SIM_RELICS=1, or
+ * SIM_RELIC_ONLY=<id>). Granted before the warp, as in real play, so the
+ * floor's enemies spawn seeing the relics the player carries.
+ */
+function grantSimRelics(scene, floorIndex) {
+  const p = scene.player;
+  if (process.env.SIM_RELIC_ONLY) grantRelic(p, process.env.SIM_RELIC_ONLY);
+  else if (process.env.SIM_RELICS) {
+    for (let boss = 9; boss < floorIndex; boss += 10) {
+      // A real run spends Phoenix Feather once; a per-floor sim would hand
+      // out a fresh extra life on every floor, so skip it there.
+      const choices = rollRelicChoices(scene.seed, boss, p.relics).filter((id) => id !== 'phoenix_feather');
+      if (choices.length) grantRelic(p, choices[0]);
+    }
   }
 }
 
@@ -178,6 +198,7 @@ export function playFloor({ seed, floorIndex, maxTurns = 500, clearFirst = true,
   };
   try {
     scene._enterImpl();
+    grantSimRelics(scene, floorIndex);
     if (floorIndex > 0 && !warpTo(scene, floorIndex)) {
       report.error = 'warp failed';
       return report;
@@ -194,6 +215,7 @@ export function playFloor({ seed, floorIndex, maxTurns = 500, clearFirst = true,
       if (boss) bus.on('entity:died', ({ entity }) => { if (entity === boss) report.bossWon = true; });
     }
     report.biome = scene.floor.definition?.biomeId || null;
+    report.curse = scene.floor.definition?.curse || null;
     report.enemies = scene.floor.enemies().length;
 
     let streak = 0;

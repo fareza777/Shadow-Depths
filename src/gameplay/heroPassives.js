@@ -3,6 +3,8 @@
  * CombatSystem / GameScene / SpellSystem call these hooks.
  */
 import { StatusEffects } from '../combat/StatusEffects.js';
+import { relicTorchBonus } from './relics.js';
+import { curseTorchPenalty, MIN_TORCH_RADIUS } from './depthCurses.js';
 
 export const HERO_ROLES = {
   vigil: 'Tank',
@@ -129,7 +131,10 @@ export function effectiveTorchRadius(player) {
   if (player.heroKind === 'inquisitor' && !player._inquisitorMoved) r += 1;
   if (player.torchBoostTurns > 0) r += player.torchBoostAmount || 0;
   r += player.floorModifiers?.torchBonus || 0;
-  return r;
+  r += relicTorchBonus(player) - curseTorchPenalty(player.depthCurse);
+  // Stacked darkness (curse + void floor + a short-sighted hero) must never
+  // leave the player blind.
+  return Math.max(MIN_TORCH_RADIUS, r);
 }
 
 /** Echobinder: apply slow after spell damage (freeze handled in SpellSystem). */

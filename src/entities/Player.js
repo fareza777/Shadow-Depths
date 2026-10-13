@@ -14,6 +14,10 @@ import { passiveBonusAtk, passiveBonusDef, passiveCritBonus } from '../gameplay/
 import {
   applyFloorModifiersToAtk, applyFloorModifiersToDef, floorCritBonus
 } from '../gameplay/floorEvents.js';
+import {
+  relicAtkBonus, relicDefBonus, relicCritBonus, relicGoldMul
+} from '../gameplay/relics.js';
+import { curseDefPenalty } from '../gameplay/depthCurses.js';
 
 export class Player extends Entity {
   /**
@@ -102,6 +106,10 @@ export class Player extends Entity {
     this.torchBoostAmount = 0;
     this._inquisitorMoved = false;
     this._passiveAtkBuff = 0;
+    /** Relic ids taken this run (see gameplay/relics.js). Saved with the run. */
+    this.relics = [];
+    /** Curse of the floor the player stands on. Set on every floor entry, never saved. */
+    this.depthCurse = null;
   }
 
   /**
@@ -409,11 +417,14 @@ export class Player extends Entity {
   totalAtk() {
     let atk = this.stats.atk + this.modifierAtk() + passiveBonusAtk(this) + (this.synergyMods.atk || 0);
     for (const p of this.equippedPieces()) atk += (p.stats?.atk || 0);
+    atk += relicAtkBonus(this, atk);
     return applyFloorModifiersToAtk(atk, this);
   }
   totalDef() {
     let def = this.stats.def + this.modifierDef() + passiveBonusDef(this) + (this.synergyMods.def || 0);
     for (const p of this.equippedPieces()) def += (p.stats?.def || 0);
+    def += relicDefBonus(this, def);
+    def -= curseDefPenalty(this.depthCurse, def);
     return applyFloorModifiersToDef(def, this);
   }
   totalDex() {
@@ -426,7 +437,7 @@ export class Player extends Entity {
     let bonus = 0;
     for (const p of this.equippedPieces()) bonus += (p.stats?.critBonus || 0);
     return Math.min(0.95, c.baseCritChance + dex * c.critPerDex + bonus
-      + this.critSkillBonus + passiveCritBonus(this) + floorCritBonus(this)
+      + this.critSkillBonus + passiveCritBonus(this) + floorCritBonus(this) + relicCritBonus(this)
       + (this.synergyMods.critBonus || 0));
   }
 
@@ -452,11 +463,12 @@ export class Player extends Entity {
       // Note: deterministic gold pick happens upstream so result is
       // reproducible; here we just credit a pre-rolled value if given.
       if (typeof enemy._rolledGold === 'number') {
-        this.gold += enemy._rolledGold;
-        this.runStats.goldCollected += enemy._rolledGold;
+        const g = Math.round(enemy._rolledGold * relicGoldMul(this));
+        this.gold += g;
+        this.runStats.goldCollected += g;
       } else {
         // Fallback if combat didn't pre-roll.
-        const g = Math.floor((min + max) / 2);
+        const g = Math.round(Math.floor((min + max) / 2) * relicGoldMul(this));
         this.gold += g;
         this.runStats.goldCollected += g;
       }

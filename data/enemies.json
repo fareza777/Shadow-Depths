@@ -650,7 +650,8 @@
           "actEveryNTurns": 2,
           "atkMul": 0.95
         }
-      }
+      },
+      "atkPerRelic": 0.01
     },
     "onHitPlayer": [
       {

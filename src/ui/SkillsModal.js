@@ -13,6 +13,8 @@ import { CANVAS_WIDTH, CANVAS_HEIGHT, COLOR, FONT_DISPLAY, FONT_BODY } from '../
 import { Layout } from '../config/layoutMetrics.js';
 import { computeSynergyMods, skillsById } from '../gameplay/skillSynergy.js';
 import { drawSkillIcon, TAG_LABELS, TAG_COLORS } from './SkillPickerUI.js';
+import { RELICS, RELIC_COLOR } from '../gameplay/relics.js';
+import { DEPTH_CURSES, CURSE_COLOR } from '../gameplay/depthCurses.js';
 
 const ROMAN = { 1: 'I', 2: 'II', 3: 'III' };
 const CELL_H = 46;
@@ -68,6 +70,31 @@ export class SkillsModal {
     return true; // swallow everything else while open
   }
 
+  /** Owned relics and the current floor's curse; returns the next free y. */
+  _renderRelicsAndCurse(r, player, y) {
+    const relics = (player.relics || []).filter((id) => RELICS[id]);
+    r.drawText(`RELICS (${relics.length})`, 18, y, { size: 10, color: COLOR.textMuted, family: FONT_BODY });
+    y += 16;
+    if (relics.length === 0) {
+      r.drawText('None yet — each boss leaves a Relic Altar.', 18, y,
+        { size: 10, color: '#8a8494', family: FONT_BODY });
+      y += 16;
+    }
+    for (const id of relics) {
+      r.drawText(`${RELICS[id].name} — ${RELICS[id].detail}`, 18, y,
+        { size: 10, color: RELIC_COLOR, family: FONT_BODY });
+      y += 14;
+    }
+    const curse = DEPTH_CURSES[player.depthCurse];
+    if (curse) {
+      y += 4;
+      r.drawText(`FLOOR CURSE: ${curse.name} — ${curse.detail}`, 18, y,
+        { size: 10, bold: true, color: CURSE_COLOR, family: FONT_BODY });
+      y += 16;
+    }
+    return y + 10;
+  }
+
   render(renderer, player) {
     if (!this.open || !player) return;
     const r = renderer;
@@ -106,6 +133,7 @@ export class SkillsModal {
       }
     }
     y += 30;
+    y = this._renderRelicsAndCurse(r, player, y);
     r.drawRect(14, y - 4, CANVAS_WIDTH - 28, 1, '#2a2630');
     y += 8;
 

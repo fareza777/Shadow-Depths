@@ -48,6 +48,29 @@ describe('The Below is tuned per floor so the deep bosses get harder, not easier
   });
 });
 
+describe('The Below answers the relics the player carries', () => {
+  function belowWith(relics) {
+    const { scene } = makeScene(4342);
+    scene._enterImpl();
+    scene.player.relics = relics;
+    warpTo(scene, 99);
+    return scene.floor.enemies().find((e) => e.defId === BELOW);
+  }
+
+  it('hits 1% harder per relic, so a full set helps without trivialising the finale', () => {
+    const none = belowWith([]).stats.atk;
+    const nine = belowWith(['iron_vow', 'sage_tome', 'ember_heart', 'stone_skin', 'hunters_eye',
+      'blood_chalice', 'gilded_skull', 'vitality_root', 'whetstone_idol']).stats.atk;
+    expect(nine).toBe(Math.round(none * (1 + enemies[BELOW].behaviorParams.atkPerRelic * 9)));
+  });
+
+  it('leaves every other enemy untouched by relics', () => {
+    for (const [id, def] of Object.entries(enemies)) {
+      if (id !== BELOW) expect(def.behaviorParams?.atkPerRelic, id).toBeUndefined();
+    }
+  });
+});
+
 describe('per-floor tuning content checks', () => {
   const check = (byFloor) => validateContent({
     items: {}, skills: { skills: [] }, biomes: { biomes: [] }, heroSpells: {},

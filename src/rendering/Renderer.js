@@ -1446,7 +1446,8 @@ export class Renderer {
   _drawFloorInteracts(ctx, floor, x0, y0, x1, y1) {
     const glowCol = {
       shrine: '#c8a0ff', merchant: '#ffd98a', keeper: '#72d7ff', rest_alcove: '#80c0ff',
-      mystery_chest: '#ffcc66', altar_sacrifice: '#ff6655', lore_omen: '#a0d0e0'
+      mystery_chest: '#ffcc66', altar_sacrifice: '#ff6655', lore_omen: '#a0d0e0',
+      relic: '#7fe0c8'
     };
     const t = this._timeSec || 0;
     for (let y = y0; y <= y1; y++) {
@@ -1483,6 +1484,7 @@ export class Renderer {
           case 'altar_sacrifice':this._drawAltarSprite(ctx, cx, cy, s, t); break;
           case 'mystery_chest':  this._drawChestSprite(ctx, cx, cy, s); break;
           case 'rest_alcove':    this._drawRestSprite(ctx, cx, cy, s, t); break;
+          case 'relic':          this._drawRelicSprite(ctx, cx, cy, s, t); break;
           default:               this._drawLoreSprite(ctx, cx, cy, s, t); break;
         }
         ctx.restore();
@@ -1758,6 +1760,23 @@ export class Renderer {
     ctx.fillStyle = `rgba(150,210,235,${pulse})`;
     px(-3, -5, 6, 1, ctx.fillStyle); px(-3, -2, 5, 1, ctx.fillStyle);
     px(-3, 1, 6, 1, ctx.fillStyle); px(-3, 4, 4, 1, ctx.fillStyle);
+  }
+
+  /** Relic Altar: stone pedestal with a large floating teal gem. */
+  _drawRelicSprite(ctx, cx, cy, s, t) {
+    const u = s / 32;
+    const px = (a, b, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(cx + a * u, cy + b * u, w * u, h * u); };
+    px(-11, 7, 22, 6, '#3c3846'); px(-11, 7, 22, 1.5, '#5a5566');
+    px(-7, -1, 14, 8, '#4a4656'); px(-7, -1, 14, 1.5, '#6a6578');
+    const bob = Math.sin(t * 2.4) * 1.6;
+    const gy = -10 + bob;
+    // Diamond gem: tip, wide body, tip.
+    px(-2, gy - 7, 4, 2, '#bff5e8');
+    px(-4, gy - 5, 8, 2, '#9fead8');
+    px(-6, gy - 3, 12, 5, '#7fe0c8');
+    px(-4, gy + 2, 8, 2, '#4fbca4');
+    px(-2, gy + 4, 4, 2, '#3fa890');
+    px(-3, gy - 3, 2, 2, '#ffffff');
   }
 
   /** Tint tiles in hazard-zone rooms. */

@@ -45,6 +45,11 @@ function heroStatOverrides(kind) {
 }
 import { HAZARDS, hazardDamage } from '../gameplay/hazards.js';
 import { applyBiomeTurnTick, describeBiomeMechanic, getBiomeMechanic, applyBiomePressureStep } from '../gameplay/biomeMechanics.js';
+import { DEPTH_CURSES, curseOf, curseBleedDamage } from '../gameplay/depthCurses.js';
+import { RELICS, rollRelicChoices, grantRelic, onRelicDescend } from '../gameplay/relics.js';
+import {
+  RELIC_ALTAR_KIND, placeRelicAltar, relicPanelConfig, takeRelic
+} from '../gameplay/relicAltar.js';
 import { gateDescend, applyDescendTransition } from './DescendFlow.js';
 import { StatusEffects } from '../combat/StatusEffects.js';
 import { Inventory } from '../items/Inventory.js';
@@ -300,9 +305,34 @@ export class GameScene {
     });
   }
 
+  /**
+   * A fallen boss leaves a Relic Altar (floors 10–90; the final boss ends the
+   * run instead). Choices are fixed by seed + floor so a reload offers the
+   * same three. If no tile can hold the altar, the first relic is granted
+   * outright — the reward is never lost.
+   */
+  _raiseRelicAltar(boss) {
+    const floor = this.floor;
+    if (!floor || !this.player || floor.definition?.isFinalFloor || this.mode === 'tutorial') return;
+    const choices = rollRelicChoices(this.seed, floor.index, this.player.relics);
+    if (!choices.length) return;
+    const from = { x: this.player.x, y: this.player.y };
+    const reachable = (x, y) => (x === from.x && y === from.y)
+      || !!this.pathfinding.findPath(floor, from, { x, y }, { canPassEntity: () => true });
+    if (placeRelicAltar(floor, boss.x, boss.y, choices, reachable)) {
+      this.bus.emit('floor:event', { message: 'A Relic Altar rises where the boss fell. Choose one relic.' });
+      return;
+    }
+    if (grantRelic(this.player, choices[0])) {
+      this.bus.emit('floor:event', { message: `Relic gained: ${RELICS[choices[0]].name} — ${RELICS[choices[0]].detail}` });
+    }
+  }
+
   _emitFloorEntered(index, floor, { resume = false } = {}) {
     this._ensureFinalExit();
     const def = floor?.definition || {};
+    // Re-derived on every entry and resume; the curse is never saved.
+    if (this.player) this.player.depthCurse = curseOf(floor);
     this._floorBanner = this._buildFloorBanner(index, def);
     // Continue presents the existing floor without paying entry rewards or
     // erasing the saved shrine/curse modifiers a second time.
@@ -347,6 +377,11 @@ export class GameScene {
       type: def.type || null,
       floorNumber: index + 1
     });
+    // Last, so it is the newest line in the log when the floor opens.
+    const curse = DEPTH_CURSES[curseOf(floor)];
+    if (curse) {
+      this.bus.emit('log:message', { text: `Cursed floor — ${curse.name}: ${curse.detail}`, kind: 'warn' });
+    }
     if (def.type === 'forge') {
       this._grantForgeStipend(def.biomeId);
       this._ensureForgeOffers(index);
@@ -395,6 +430,7 @@ export class GameScene {
       if (id && id === this.floor?.finalBossId) this._ensureFinalExit();
       if (!id.startsWith('boss_') && !id.startsWith('subboss_')) return;
       const boss = id.startsWith('boss_');
+      if (boss) this._raiseRelicAltar(entity);
       this._floorBanner = {
         startedAt: performance.now(),
         duration: boss ? 3400 : 2600,
@@ -595,16 +631,18 @@ export class GameScene {
     if (mechanicBlurb && def.type !== 'forge' && !isBoss && !isSubboss) {
       subtitle = mechanicBlurb;
     }
+    const curse = DEPTH_CURSES[def.curse];
+    if (curse) subtitle = `CURSE · ${curse.name}: ${curse.detail}`;
     return {
       startedAt: performance.now(),
-      duration: isBoss ? 5200 : isSubboss ? 4400 : mechanicBlurb ? 4200 : 3600,
+      duration: isBoss ? 5200 : curse ? 5000 : isSubboss ? 4400 : mechanicBlurb ? 4200 : 3600,
       title: def.type === 'forge' ? 'THE VEILED SMITH'
         : isBoss ? 'BOSS FLOOR'
         : isSubboss ? 'SUBBOSS FLOOR'
         : `FLOOR ${index + 1}`,
       name: isBoss || isSubboss ? (special?.name || def.name) : def.name,
       subtitle,
-      accent: isBoss ? '#d4be7a' : isSubboss ? '#c080ff' : COLOR.goldDim,
+      accent: isBoss ? '#d4be7a' : isSubboss ? '#c080ff' : curse ? '#ff6a8a' : COLOR.goldDim,
       boss: isBoss,
       subboss: isSubboss,
       mechanic: mechanic || null
@@ -1132,6 +1170,20 @@ export class GameScene {
       });
       return;
     }
+    if (kind === RELIC_ALTAR_KIND) {
+      if (!this.floorEvents) return;
+      this.floorEvents.show({
+        ...relicPanelConfig(interact, this.player),
+        onPick: (id) => {
+          if (!takeRelic(this.player, id, interact.relicChoices)) return;
+          markInteractUsed(this.floor, x, y);
+          this.bus.emit('floor:event', { message: `Relic gained: ${RELICS[id].name} — ${RELICS[id].detail}` });
+          this.lighting.compute(this.floor, this.player, effectiveTorchRadius(this.player));
+          this._saveRun({ immediate: true });
+        }
+      });
+      return;
+    }
     if (kind === 'rest_alcove') {
       applyRestAlcove(this.player, this.bus);
       markInteractUsed(this.floor, x, y);
@@ -1423,6 +1475,8 @@ export class GameScene {
     if (this.floor.clearedWithoutDamage) this.player.runStats.perfectFloors += 1;
 
     onHeroDescend(this.player);
+    const relicHeal = onRelicDescend(this.player);
+    if (relicHeal > 0) this.bus.emit('entity:healed', { entity: this.player, amount: relicHeal, source: 'relic' });
     const next = this.dungeon.descend();
     const result = applyDescendTransition(this, next);
     if (result !== 'ok') return;
@@ -1596,6 +1650,7 @@ export class GameScene {
     }
     applyBiomeTurnTick(this.player, this.floor, this.bus);
     if (this.player.isDead) { this._endRun(false); return; }
+    this._tickDepthCurse();
     perfMeter.measure('enemyTurn', () => this._runEnemyTurns());
     // CRITICAL: enemy turns can kill the player. Without this check the
     // GameOver scene never triggered and the player was stuck on a dead
@@ -1612,6 +1667,18 @@ export class GameScene {
     if (this.player.stats.hp < this.player.stats.hpMax) this.floor.clearedWithoutDamage = false;
     this._saveRun({ immediate: this._skillOfferSavePending });
     this._skillOfferSavePending = false;
+  }
+
+  /** Bleeding Dark: periodic HP loss that can never kill or drop below 30%. */
+  _tickDepthCurse() {
+    const bleed = curseBleedDamage(this.player.depthCurse, this.player, this.player.runStats.turnsUsed);
+    if (bleed <= 0) return;
+    const dealt = this.player.takeDamage(bleed);
+    this.bus.emit('entity:damaged', {
+      entity: this.player, amount: dealt,
+      source: { name: 'Bleeding Dark', kind: 'curse' }, isCrit: false
+    });
+    this.bus.emit('log:message', { text: 'The Bleeding Dark draws a little blood.', kind: 'warn' });
   }
 
   /** Show next-turn intent icons without re-running behavior AI (avoids Heavy counter drift). */
@@ -1678,6 +1745,7 @@ export class GameScene {
       itemFactory: this.itemFactory,
       rng: this.rng,
       enemyScale: () => this._enemyScale(),
+      relicCount: () => this.player?.relics?.length || 0,
       behaviors: BEHAVIORS
     });
   }
@@ -1686,6 +1754,7 @@ export class GameScene {
     return createEnemy(defId, pos, floor, {
       content: this.content,
       enemyScale: () => this._enemyScale(),
+      relicCount: () => this.player?.relics?.length || 0,
       behaviors: BEHAVIORS
     });
   }

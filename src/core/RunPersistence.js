@@ -3,6 +3,7 @@ import { serializeEventTiles, restoreEventTiles } from '../gameplay/floorEventRu
 import { computeSynergyMods, skillsById } from '../gameplay/skillSynergy.js';
 import { heroDef } from '../rendering/heroSprites.js';
 import { perfMeter } from '../debug/PerfMeter.js';
+import { RELICS } from '../gameplay/relics.js';
 
 /**
  * RunPersistence owns the active-run save/snapshot lifecycle for GameScene.
@@ -115,6 +116,7 @@ export class RunPersistence {
       runStats: { ...player.runStats },
       reviveCharges: player.reviveCharges,
       skills: [...player.skills],
+      relics: [...(player.relics || [])],
       skillPicker: skillPicker?.toSnapshot?.() || null,
       torchRadius: player.torchRadius,
       xpMultiplier: player.xpMultiplier,
@@ -205,6 +207,9 @@ export class RunPersistence {
     player.runStats = { ...player.runStats, ...(snap.runStats || {}) };
     player.reviveCharges = snap.reviveCharges || 0;
     player.skills = Array.isArray(snap.skills) ? [...snap.skills] : [];
+    // One-shot relic effects (max HP, XP, revive) are already inside the saved
+    // stats; only the id list comes back. Unknown ids are dropped.
+    player.relics = Array.isArray(snap.relics) ? snap.relics.filter((id) => RELICS[id]) : [];
     const pool = scene.content?.skills?.skills || [];
     const definitions = skillsById(pool);
     if (Number.isFinite(snap.torchRadius)) {

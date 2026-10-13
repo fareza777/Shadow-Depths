@@ -239,6 +239,10 @@ function validateEffectsOnEntries(dict, dictName) {
 function validateFloorTuning(enemies) {
   const issues = [];
   for (const [id, def] of Object.entries(enemies)) {
+    const perRelic = def?.behaviorParams?.atkPerRelic;
+    if (perRelic != null && !(typeof perRelic === 'number' && perRelic >= 0 && perRelic <= 0.1)) {
+      issues.push(`enemies.${id}.behaviorParams.atkPerRelic: must be in [0, 0.1]`);
+    }
     const byFloor = def?.behaviorParams?.byFloor;
     if (byFloor == null) continue;
     for (const [floor, t] of Object.entries(byFloor)) {

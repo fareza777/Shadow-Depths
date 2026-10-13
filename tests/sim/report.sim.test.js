@@ -11,7 +11,8 @@ const run = process.env.SIM_REPORT ? describe : describe.skip;
 run('playthrough report 1–100', () => {
   it('plays every floor', () => {
     const rows = [];
-    for (let f = 0; f < 100; f++) {
+    const from = Number(process.env.SIM_FROM || 1) - 1, to = Number(process.env.SIM_TO || 100);
+    for (let f = from; f < to; f++) {
       for (let s = 1; s <= SEEDS; s++) rows.push(playFloor({ seed: 1000 * s + f, floorIndex: f }));
     }
     writeFileSync(process.env.SIM_OUT || 'sim-report.json', JSON.stringify(rows, null, 1));

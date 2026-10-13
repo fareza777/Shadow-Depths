@@ -31,7 +31,7 @@ export function eliteChanceForDepth(depth, opts = {}) {
   let base;
   if (d < 3) base = Math.min(0.12, 0.025 + d * 0.01);
   else base = Math.min(0.22, 0.04 + d * 0.004);
-  return Math.min(0.35, base * mul);
+  return Math.min(opts.cap ?? 0.35, base * mul);
 }
 
 /** Affix pool — venomous elites only after the player has left the entry floors. */

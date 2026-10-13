@@ -10,6 +10,7 @@ import { PhaseBehavior } from '../entities/behaviors/PhaseBehavior.js';
 import { BossPatternBehavior } from '../entities/behaviors/BossPatternBehavior.js';
 import { rollEliteAffixes, forcedEliteAffixes, makeElite } from '../gameplay/eliteAffixes.js';
 import { LOG } from '../config/constants.js';
+import { curseOf, curseEliteOpts, curseEnemyAtkMul } from '../gameplay/depthCurses.js';
 
 export const BEHAVIOR_MAP = {
   chase: ChaseBehavior,
@@ -47,6 +48,23 @@ function applyAtkTuning(enemy, tuning) {
 }
 
 /**
+ * The deepest boss grows a little with every relic the player carries
+ * (`atkPerRelic`), so a full relic set still helps but never trivialises the
+ * finale — and a player with few relics still faces a winnable fight.
+ */
+function applyRelicScaling(enemy, def, relicCount) {
+  const per = def.behaviorParams?.atkPerRelic;
+  if (typeof per !== 'number' || !(relicCount > 0)) return;
+  enemy.stats.atk = Math.max(1, Math.round(enemy.stats.atk * (1 + per * relicCount)));
+}
+
+/** Restless Dead: every enemy on the floor hits harder. */
+function applyCurseAtk(enemy, floor) {
+  const mul = curseEnemyAtkMul(curseOf(floor));
+  if (mul !== 1) enemy.stats.atk = Math.max(1, Math.round(enemy.stats.atk * mul));
+}
+
+/**
  * @param {object} deps
  * @param {object} deps.content
  * @param {object} deps.itemFactory
@@ -55,10 +73,11 @@ function applyAtkTuning(enemy, tuning) {
  */
 export function spawnFloorEntities(floor, spawns, deps) {
   const { content, itemFactory, rng, enemyScale } = deps;
+  const relicCount = typeof deps.relicCount === 'function' ? deps.relicCount() : 0;
   const depthScale = floor.definition?.depthScale || 1;
   const diff = typeof enemyScale === 'function' ? enemyScale() : (enemyScale || 1);
   const depthIdx = floor.definition?.index ?? 0;
-  const eliteChanceMul = floor.definition?.eliteChanceMul || 1;
+  const eliteOpts = curseEliteOpts(curseOf(floor), floor.definition?.eliteChanceMul || 1);
   const eliteRng = rng.fork(`elite:${depthIdx}`);
   const behaviors = deps.behaviors || BEHAVIOR_MAP;
 
@@ -71,8 +90,10 @@ export function spawnFloorEntities(floor, spawns, deps) {
       const behavior = new BehaviorCls(behaviorParamsFor(def, tuning));
       const enemy = new Enemy(def, behavior, { x: s.x, y: s.y }, depthScale, diff);
       applyAtkTuning(enemy, tuning);
+      applyRelicScaling(enemy, def, relicCount);
+      applyCurseAtk(enemy, floor);
       if (!s.defId.startsWith('boss_') && !s.defId.startsWith('subboss_')) {
-        let affixes = rollEliteAffixes(eliteRng, depthIdx, { chanceMul: eliteChanceMul });
+        let affixes = rollEliteAffixes(eliteRng, depthIdx, eliteOpts);
         if (!affixes.length && s.forceElite) affixes = forcedEliteAffixes(eliteRng, depthIdx);
         if (affixes.length) makeElite(enemy, affixes, depthIdx);
       }
@@ -100,6 +121,7 @@ export function spawnFloorEntities(floor, spawns, deps) {
 
 export function createEnemy(defId, pos, floor, deps) {
   const { content, enemyScale, behaviors } = deps;
+  const relicCount = typeof deps.relicCount === 'function' ? deps.relicCount() : 0;
   const def = content.enemies[defId];
   if (!def) return null;
   const map = behaviors || BEHAVIOR_MAP;
@@ -109,6 +131,8 @@ export function createEnemy(defId, pos, floor, deps) {
   const scale = typeof enemyScale === 'function' ? enemyScale() : (enemyScale || 1);
   const enemy = new Enemy(def, behavior, pos, floor.definition?.depthScale || 1, scale);
   applyAtkTuning(enemy, tuning);
+  applyRelicScaling(enemy, def, relicCount);
+  applyCurseAtk(enemy, floor);
   enemy.snapRender();
   return enemy;
 }

@@ -13,6 +13,7 @@
 import { LOG } from '../config/constants.js';
 import { DungeonGenerator } from './DungeonGenerator.js';
 import { difficultyScaleForFloor, enemyCountForFloor } from '../config/balance.js';
+import { rollDepthCurse } from '../gameplay/depthCurses.js';
 
 // 10 biomes × 10 floors each = 100 total floors. Matches biome-tiles.jsx.
 const FLOORS_PER_BIOME = 10;
@@ -174,6 +175,9 @@ export class Dungeon {
     }
     // Force the last floor to be the final, regardless of biome flags.
     if (out.length > 0) out[out.length - 1].isFinalFloor = true;
+    // Seed-only roll with its own RNG: adding curses must not move a single
+    // tile or spawn of any floor, or saved runs would reload into new layouts.
+    for (const def of out) def.curse = rollDepthCurse(this.rng.seed, def);
     return out;
   }
 
