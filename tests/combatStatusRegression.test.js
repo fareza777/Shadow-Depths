@@ -174,7 +174,8 @@ describe('CombatSystem action guard', () => {
     expect(player.y).toBe(3);
     combat.tickEntity(player);
     expect(player.stats.hp).toBe(26);
-    expect(player.statusEffects).toEqual([]);
+    // Freeze and poison are gone; Steadfast now guards the player's free turns.
+    expect(player.statusEffects.map((e) => e.id)).toEqual(['steadfast']);
 
     expect(combat.execute(action, player, ctx)).toBe(true);
     expect(player.y).toBe(4);

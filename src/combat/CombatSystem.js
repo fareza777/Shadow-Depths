@@ -251,6 +251,9 @@ export class CombatSystem {
     // Enemy-on-player legacy onHitPlayer list — apply each through the registry.
     if (attacker.kind === 'enemy' && target.kind === 'player' && attacker.onHitPlayer) {
       for (const eff of attacker.onHitPlayer) {
+        // Optional proc chance. Only rolled when the data asks for one, so
+        // enemies without a `chance` keep their exact RNG stream and behaviour.
+        if (typeof eff.chance === 'number' && this.rng.random() >= eff.chance) continue;
         applyEffect(eff, {
           source: 'enemy', sourceRef: attacker,
           actor: attacker, target,

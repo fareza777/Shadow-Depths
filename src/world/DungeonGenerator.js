@@ -923,7 +923,9 @@ export class DungeonGenerator {
     const bossPos    = { x: rx + Math.floor(ROOM_W / 2), y: ry + 2 };
     floor.playerSpawn = spawnPoint;
     floor.stairsUp = spawnPoint;
-    // No stairs down — boss must die to end the run.
+    // No stairs down yet — boss must die to end the run. GameScene opens the
+    // exit at the boss's throne once it falls (see _ensureFinalExit).
+    floor.finalExit = { ...bossPos };
 
     const spawns = {
       player: spawnPoint,
@@ -936,6 +938,7 @@ export class DungeonGenerator {
       || floorDef.bossId
       || this._pickBossId(floorDef, enemyDefs);
     if (bossId) spawns.enemies.push({ x: bossPos.x, y: bossPos.y, defId: bossId });
+    floor.finalBossId = bossId || null;
 
     // Two flanking elites at the corners of the boss row.
     const flankPool = (floorDef.enemyPool || []).filter((id) => id !== bossId);

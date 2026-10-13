@@ -222,10 +222,35 @@ function validateEffectsOnEntries(dict, dictName) {
     for (const field of ['effects', 'onHit', 'onHitPlayer']) {
       if (!Array.isArray(entry?.[field])) continue;
       for (let i = 0; i < entry[field].length; i++) {
-        issues.push(...validateEffectSpec(entry[field][i], `${label}.${field}[${i}]`));
+        const spec = entry[field][i];
+        const where = `${label}.${field}[${i}]`;
+        issues.push(...validateEffectSpec(spec, where));
+        if (spec?.chance != null && (typeof spec.chance !== 'number' || spec.chance < 0 || spec.chance > 1)) {
+          issues.push(`${where}: chance must be 0..1`);
+        }
       }
     }
     issues.push(...validateTriggers(entry?.triggers, label));
+  }
+  return issues;
+}
+
+/** Per-floor boss tuning (`behaviorParams.byFloor`), read by EnemyFactory. */
+function validateFloorTuning(enemies) {
+  const issues = [];
+  for (const [id, def] of Object.entries(enemies)) {
+    const byFloor = def?.behaviorParams?.byFloor;
+    if (byFloor == null) continue;
+    for (const [floor, t] of Object.entries(byFloor)) {
+      const where = `enemies.${id}.behaviorParams.byFloor.${floor}`;
+      if (!/^[1-9][0-9]*$/.test(floor)) issues.push(`${where}: key must be a 1-based floor number`);
+      if (t?.actEveryNTurns != null && !(Number.isInteger(t.actEveryNTurns) && t.actEveryNTurns >= 1)) {
+        issues.push(`${where}: actEveryNTurns must be an integer >= 1`);
+      }
+      if (t?.atkMul != null && !(typeof t.atkMul === 'number' && t.atkMul > 0 && t.atkMul <= 2)) {
+        issues.push(`${where}: atkMul must be in (0, 2]`);
+      }
+    }
   }
   return issues;
 }
@@ -248,6 +273,7 @@ export function validateContent(content) {
     counts.enemies = Object.keys(content.enemies).length;
     issues.push(...validateDict(content.enemies, ENEMY_SCHEMA, 'enemies'));
     issues.push(...validateEffectsOnEntries(content.enemies, 'enemies'));
+    issues.push(...validateFloorTuning(content.enemies));
   }
   if (content.skills) {
     const skillsArr = Array.isArray(content.skills) ? content.skills : content.skills.skills;

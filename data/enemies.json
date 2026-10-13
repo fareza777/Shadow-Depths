@@ -640,7 +640,17 @@
       "pattern": "phase_slam",
       "actEveryNTurns": 1,
       "slamDamageBonus": 4,
-      "pathfindDistance": 9
+      "pathfindDistance": 9,
+      "byFloor": {
+        "80": {
+          "actEveryNTurns": 2,
+          "atkMul": 0.86
+        },
+        "90": {
+          "actEveryNTurns": 2,
+          "atkMul": 0.95
+        }
+      }
     },
     "onHitPlayer": [
       {
@@ -1428,7 +1438,8 @@
         "type": "applyStatus",
         "status": "freeze",
         "value": 1,
-        "duration": 1
+        "duration": 1,
+        "chance": 0.4
       }
     ]
   },
@@ -1858,7 +1869,8 @@
         "type": "applyStatus",
         "status": "stun",
         "value": 1,
-        "duration": 1
+        "duration": 1,
+        "chance": 0.5
       }
     ]
   }

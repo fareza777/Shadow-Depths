@@ -22,6 +22,43 @@ import { passivePoisonTickDamage } from '../gameplay/heroPassives.js';
 const REGISTRY = new Map();
 
 /**
+ * Turn-skipping disables (freeze, stun) on the PLAYER are bounded.
+ *
+ * Without this a ranged enemy whose every hit freezes could lock the player
+ * for good: the freeze ticked off at the end of the skipped turn, the enemy
+ * shot again before the player ever acted, and the run ended with the player
+ * frozen for 100+ turns in a row. Shipped that way on floor 24 (Frost Abbot)
+ * and reached the Play Store reviews.
+ *
+ * The rules, player only:
+ *   - one disable at a time: an active one can't be refreshed or extended;
+ *   - each disable holds at most MAX_PLAYER_DISABLE_TURNS turns;
+ *   - when it wears off the player gains Steadfast for STEADFAST_TURNS turns,
+ *     during which new disables are refused.
+ * So the worst any combination of enemies can do is MAX_PLAYER_DISABLE_TURNS
+ * skipped turns, then STEADFAST_TURNS guaranteed actions. Enemies are never
+ * protected — frost weapons, spells and set bonuses that re-freeze them keep
+ * working exactly as before.
+ */
+export const MAX_PLAYER_DISABLE_TURNS = 2;
+export const STEADFAST_TURNS = 3;
+
+/**
+ * Poison on the PLAYER stacks, but its per-turn damage is capped at this
+ * share of max HP. Uncapped, back-to-back poisoners on floors 31-40 pushed it
+ * to 28% of max HP a turn — and the game has no cure item — so it was the
+ * single biggest killer in a 100-floor simulation. Capped, it still punishes
+ * standing in a crowd; it just can't spiral past any possible response.
+ */
+export const PLAYER_POISON_CAP_PCT = 0.10;
+const PLAYER_POISON_MIN_CAP = 3;
+const STEADFAST = 'steadfast';
+
+function hasStatus(entity, id) {
+  return entity.statusEffects.some((e) => e.id === id);
+}
+
+/**
  * @param {{
  *   id:string, name:string, color:string, iconKey?:string,
  *   description?:string, stackPolicy?: 'refresh'|'stack'|'extend',
@@ -125,6 +162,12 @@ registerStatus({
 });
 
 registerStatus({
+  id: STEADFAST, name: 'Steadfast',
+  description: 'Shook off a freeze or stun. Cannot be frozen or stunned again for a few turns.',
+  color: '#e8e0d0', iconKey: 'fx_steadfast', stackPolicy: 'refresh'
+});
+
+registerStatus({
   id: 'slow', name: 'Slowed',
   description: 'Reduced dexterity (lower crit, less likely to dodge).',
   color: '#7faafa', iconKey: 'fx_slow', stackPolicy: 'refresh',
@@ -164,6 +207,11 @@ export const StatusEffects = {
       value: spec.value ?? 1,
       duration: spec.duration ?? 1
     };
+    if (entity.kind === 'player' && meta.skipTurn) {
+      // A running disable is never extended, and Steadfast refuses a new one.
+      if (StatusEffects.isDisabled(entity) || hasStatus(entity, STEADFAST)) return false;
+      effect.duration = Math.min(effect.duration, MAX_PLAYER_DISABLE_TURNS);
+    }
     const existing = entity.statusEffects.find((e) => e.id === effect.id);
     if (!existing) {
       entity.statusEffects.push(effect);
@@ -185,6 +233,12 @@ export const StatusEffects = {
           break;
       }
     }
+    if (entity.kind === 'player' && spec.status === 'poison') {
+      const cap = Math.max(PLAYER_POISON_MIN_CAP,
+        Math.ceil((entity.stats?.hpMax || 0) * PLAYER_POISON_CAP_PCT));
+      const live = entity.statusEffects.find((e) => e.id === 'poison');
+      if (live && live.value > cap) live.value = cap;
+    }
     if (bus) bus.emit('entity:status', { entity, status: spec.status });
     return true;
   },
@@ -202,11 +256,17 @@ export const StatusEffects = {
       eff.duration -= 1;
     }
     const expired = entity.statusEffects.filter((e) => e.duration <= 0);
+    let disableEnded = false;
     for (const e of expired) {
       const meta = REGISTRY.get(e.id);
       meta?.onExpire?.(entity, e);
+      if (meta?.skipTurn) disableEnded = true;
     }
     entity.statusEffects = entity.statusEffects.filter((e) => e.duration > 0);
+    // Pushed after the decrement, so the player gets the full window.
+    if (disableEnded && entity.kind === 'player' && !StatusEffects.isDisabled(entity)) {
+      entity.statusEffects.push({ id: STEADFAST, value: 1, duration: STEADFAST_TURNS });
+    }
     return hpDelta;
   },
 
@@ -221,6 +281,11 @@ export const StatusEffects = {
       if (kind === 'dex' && meta.dexDelta) bonus += meta.dexDelta(entity, eff);
     }
     return bonus;
+  },
+
+  /** True while a turn-skipping status (freeze, stun) is active. */
+  isDisabled(entity) {
+    return StatusEffects.shouldSkipTurn(entity);
   },
 
   /** True if any active status freezes/stuns the entity. */

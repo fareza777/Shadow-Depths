@@ -273,7 +273,35 @@ export class GameScene {
     this.paywall?.hide();
   }
 
+  /**
+   * Open the way out of the final arena once its boss is gone.
+   *
+   * Floor 100 is generated with no stairs, and the only thing that ends a run
+   * in victory is descending from the last floor. Nothing ever opened that
+   * exit, so killing the final boss left the player in an empty room with no
+   * way to finish the game. Idempotent: runs on the boss's death and on every
+   * floor entry, which covers a reload — the arena is rebuilt sealed from its
+   * seed while the saved enemy list no longer holds the boss.
+   */
+  _ensureFinalExit() {
+    const floor = this.floor;
+    if (!floor?.definition?.isFinalFloor || floor.stairsDown || !floor.finalExit) return;
+    const bossAlive = floor.finalBossId
+      && floor.enemies().some((e) => !e.isDead && e.defId === floor.finalBossId);
+    if (bossAlive) return;
+    const { x, y } = floor.finalExit;
+    floor.setTile(x, y, TILE.STAIRS_DOWN);
+    floor.stairsDown = { x, y };
+    floor.touchRender?.();
+    this.pathfinding?.invalidate?.();
+    this.bus.emit('log:message', {
+      text: 'Where the throne stood, a stair opens into the dark. The descent is yours.',
+      kind: 'good'
+    });
+  }
+
   _emitFloorEntered(index, floor, { resume = false } = {}) {
+    this._ensureFinalExit();
     const def = floor?.definition || {};
     this._floorBanner = this._buildFloorBanner(index, def);
     // Continue presents the existing floor without paying entry rewards or
@@ -364,6 +392,7 @@ export class GameScene {
     });
     this._listen('entity:died', ({ entity }) => {
       const id = entity?.defId || '';
+      if (id && id === this.floor?.finalBossId) this._ensureFinalExit();
       if (!id.startsWith('boss_') && !id.startsWith('subboss_')) return;
       const boss = id.startsWith('boss_');
       this._floorBanner = {
@@ -1555,8 +1584,16 @@ export class GameScene {
     tickTriggerCooldowns(this.player);
     // Passive skill tick (Second Wind regen, future passives).
     if (typeof this.player.passiveTurnTick === 'function') this.player.passiveTurnTick();
+    const wasDisabled = StatusEffects.isDisabled(this.player);
     this.combat.tickEntity(this.player, { floor: this.floor, floorIndex: this.dungeon.currentIndex });
     if (this.player.isDead) { this._endRun(false); return; }
+    if (wasDisabled && !StatusEffects.isDisabled(this.player)
+        && this.player.statusEffects.some((e) => e.id === 'steadfast')) {
+      this.bus.emit('log:message', {
+        text: 'You shake it off. Steadfast — nothing can freeze or stun you for a few turns.',
+        kind: 'good'
+      });
+    }
     applyBiomeTurnTick(this.player, this.floor, this.bus);
     if (this.player.isDead) { this._endRun(false); return; }
     perfMeter.measure('enemyTurn', () => this._runEnemyTurns());
