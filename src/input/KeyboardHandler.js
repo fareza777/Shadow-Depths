@@ -43,6 +43,7 @@ export class KeyboardHandler {
     if (KEYBIND.escape.includes(key))    return { type: 'escape' };
     if (key === 'Enter')                 return { type: 'confirm' };
     if (key === 'd' || key === 'D')      return { type: 'drop' };
+    if (key === 'o' || key === 'O' || key === 'Tab') return { type: 'explore' };
     for (let i = 1; i <= 3; i++) {
       if (KEYBIND[`hotkey${i}`].includes(key)) return { type: 'quickUse', index: i - 1 };
     }

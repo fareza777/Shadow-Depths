@@ -167,6 +167,10 @@ export class MobileControls {
     const rect = LAYOUT.band
       ? { x: LAYOUT.band.x, y: LAYOUT.band.y, w: LAYOUT.band.w, h: LAYOUT.band.h }
       : { x: 0, y: Layout.hud, w: Layout.canvasW, h: Layout.canvasH - Layout.hud };
+    if (typeof renderer.drawCachedScreenRegionOnce === 'function') {
+      renderer.drawCachedScreenRegionOnce('mobile-controls-bg', key, rect, () => this._renderPanel(renderer, LAYOUT));
+      return;
+    }
     if (typeof renderer.drawCachedScreenRegion === 'function') {
       renderer.drawCachedScreenRegion(key, rect, () => this._renderPanel(renderer, LAYOUT));
       return;
@@ -222,18 +226,17 @@ export class MobileControls {
           this._flash(`act:${a.key}`, currentTime);
           return true;
         }
-        if (a.key === 'aim' && !this._ctx?.aimTarget) {
+        if (a.key === 'aim') {
           this._flash(`act:${a.key}`, currentTime);
+          if (this._ctx?.aimTarget) {
+            this.bus.emit('input:action', { type: 'aim' });
+          } else {
+            this.bus.emit('input:action', { type: 'explore' });
+          }
           return true;
         }
         this._flash(`act:${a.key}`, currentTime);
-        // AIM is a special action: emit a custom action so GameScene can
-        // execute the ranged attack against the cached aim target.
-        if (a.key === 'aim') {
-          this.bus.emit('input:action', { type: 'aim' });
-        } else {
-          this.bus.emit('input:action', { type: a.key });
-        }
+        this.bus.emit('input:action', { type: a.key });
         return true;
       }
     }
@@ -340,67 +343,72 @@ export class MobileControls {
 
   // --- D-pad -----------------------------------------------------------
   _renderDpad(r, LAYOUT) {
-    const ctx = r.ctx;
     const padX = LAYOUT.dpadX - 10;
     const padY = LAYOUT.dpadY - 10;
     const padS = LAYOUT.dpadSize + 20;
     const key = [
-      'mobile-dpad-base',
+      'mobile-dpad-full',
       Layout.canvasW, Layout.canvasH,
       padX, padY, padS, LAYOUT.dpadX, LAYOUT.dpadY, LAYOUT.dpadSize
     ].join('|');
-    const paintBase = () => {
+    const paintStatic = () => {
       const bctx = r.ctx;
       this._drawDpadBackplate(bctx, padX, padY, padS, 0);
-      // Iron lattice behind buttons.
       drawIronLattice(bctx, LAYOUT.dpadX, LAYOUT.dpadY, LAYOUT.dpadSize);
+      for (const b of DPAD_BUTTONS) {
+        const bx = LAYOUT.dpadX + b.col * (LAYOUT.dpadBtn + LAYOUT.dpadGap);
+        const by = LAYOUT.dpadY + b.row * (LAYOUT.dpadBtn + LAYOUT.dpadGap);
+        if (b.dir === 'wait') {
+          const cx = bx + LAYOUT.dpadBtn / 2;
+          const cy = by + LAYOUT.dpadBtn / 2;
+          drawBrassJewel(bctx, cx, cy, LAYOUT.dpadBtn * 0.42, {
+            pressed: false, variant: 'brass', glyph: '✷'
+          });
+        } else {
+          drawIronPlate(bctx, bx, by, LAYOUT.dpadBtn, LAYOUT.dpadBtn, { pressed: false, glow: null });
+          const cx = bx + LAYOUT.dpadBtn / 2;
+          const cy = by + LAYOUT.dpadBtn / 2;
+          const a = LAYOUT.dpadBtn * 0.24;
+          bctx.fillStyle = IRON.bone;
+          bctx.beginPath();
+          if (b.dir === 'up') {
+            bctx.moveTo(cx, cy - a); bctx.lineTo(cx - a, cy + a * 0.6); bctx.lineTo(cx + a, cy + a * 0.6);
+          } else if (b.dir === 'down') {
+            bctx.moveTo(cx, cy + a); bctx.lineTo(cx - a, cy - a * 0.6); bctx.lineTo(cx + a, cy - a * 0.6);
+          } else if (b.dir === 'left') {
+            bctx.moveTo(cx - a, cy); bctx.lineTo(cx + a * 0.6, cy - a); bctx.lineTo(cx + a * 0.6, cy + a);
+          } else {
+            bctx.moveTo(cx + a, cy); bctx.lineTo(cx - a * 0.6, cy - a); bctx.lineTo(cx - a * 0.6, cy + a);
+          }
+          bctx.closePath();
+          bctx.fill();
+        }
+      }
     };
     // +2px pad covers the 3px-wide inset stroke on the backplate edge.
     const baseRect = { x: padX - 2, y: padY - 2, w: padS + 4, h: padS + 4 };
-    if (typeof r.drawCachedScreenRegion === 'function') r.drawCachedScreenRegion(key, baseRect, paintBase);
-    else paintBase();
+    if (typeof r.drawCachedScreenRegionOnce === 'function') {
+      r.drawCachedScreenRegionOnce('mobile-dpad', key, baseRect, paintStatic);
+    } else if (typeof r.drawCachedScreenRegion === 'function') {
+      r.drawCachedScreenRegion(key, baseRect, paintStatic);
+    } else {
+      paintStatic();
+    }
 
-    // Buttons.
+    // Lightweight press feedback overlay (zero cache invalidation on tap!).
+    if (!this.hasActivePress()) return;
+    const ctx = r.ctx;
     for (const b of DPAD_BUTTONS) {
+      if (!this._isPressed(`dpad:${b.dir}`)) continue;
       const bx = LAYOUT.dpadX + b.col * (LAYOUT.dpadBtn + LAYOUT.dpadGap);
       const by = LAYOUT.dpadY + b.row * (LAYOUT.dpadBtn + LAYOUT.dpadGap);
-      const pressed = this._isPressed(`dpad:${b.dir}`);
-      if (b.dir === 'wait') {
-        // Brass center jewel for WAIT.
-        const cx = bx + LAYOUT.dpadBtn / 2;
-        const cy = by + LAYOUT.dpadBtn / 2;
-        const r2 = LAYOUT.dpadBtn * 0.42;
-        drawBrassJewel(ctx, cx, cy, r2, {
-          pressed,
-          variant: 'brass',
-          glyph: '✷'
-        });
-      } else {
-        drawIronPlate(ctx, bx, by, LAYOUT.dpadBtn, LAYOUT.dpadBtn, {
-          pressed,
-          glow: pressed ? IRON.ember : null
-        });
-        // Arrow glyph (bone color, ember when pressed).
-        const cx = bx + LAYOUT.dpadBtn / 2;
-        const cy = by + LAYOUT.dpadBtn / 2;
-        const a = LAYOUT.dpadBtn * 0.24;
-        ctx.fillStyle = pressed ? IRON.ember : IRON.bone;
-        ctx.shadowColor = pressed ? `${IRON.ember}aa` : IRON.ink;
-        ctx.shadowBlur = pressed ? 8 : 0;
-        ctx.beginPath();
-        if (b.dir === 'up') {
-          ctx.moveTo(cx, cy - a); ctx.lineTo(cx - a, cy + a * 0.6); ctx.lineTo(cx + a, cy + a * 0.6);
-        } else if (b.dir === 'down') {
-          ctx.moveTo(cx, cy + a); ctx.lineTo(cx - a, cy - a * 0.6); ctx.lineTo(cx + a, cy - a * 0.6);
-        } else if (b.dir === 'left') {
-          ctx.moveTo(cx - a, cy); ctx.lineTo(cx + a * 0.6, cy - a); ctx.lineTo(cx + a * 0.6, cy + a);
-        } else {
-          ctx.moveTo(cx + a, cy); ctx.lineTo(cx - a * 0.6, cy - a); ctx.lineTo(cx - a * 0.6, cy + a);
-        }
-        ctx.closePath();
-        ctx.fill();
-        ctx.shadowBlur = 0;
-      }
+      ctx.save();
+      ctx.fillStyle = 'rgba(241, 212, 154, 0.22)';
+      ctx.fillRect(bx + 2, by + 2, LAYOUT.dpadBtn - 4, LAYOUT.dpadBtn - 4);
+      ctx.strokeStyle = IRON.ember;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(bx + 1, by + 1, LAYOUT.dpadBtn - 2, LAYOUT.dpadBtn - 2);
+      ctx.restore();
     }
   }
 
@@ -478,58 +486,104 @@ export class MobileControls {
 
   // --- Action stack (AIM / CAST / MENU / DOWN) ------------------------
   _renderActionStack(r, LAYOUT) {
-    const ctx = r.ctx;
     const acts = actionRects(LAYOUT);
     const aimTarget = this._ctx?.aimTarget || null;
     const castReady = !!this._ctx?.castReady;
     const canDescend = !!this._ctx?.canDescend;
+    const autoExploring = !!this._ctx?.autoExploring;
+    const spell = this._ctx?.spell || null;
 
+    const stackKey = [
+      'mobile-actions',
+      Layout.canvasW, Layout.canvasH, LAYOUT.actX, LAYOUT.actY, LAYOUT.actW, LAYOUT.actStackH,
+      aimTarget ? `${aimTarget.name}:${aimTarget.distance}:${aimTarget.dir}` : '',
+      autoExploring ? 1 : 0,
+      castReady ? 1 : 0,
+      spell ? `${spell.name}:${spell.cooldown}` : '',
+      canDescend ? 1 : 0
+    ].join('|');
+    const stackRect = { x: LAYOUT.actX - 2, y: LAYOUT.actY - 2, w: LAYOUT.actW + 4, h: LAYOUT.actStackH + 4 };
+    const paintActions = () => {
+      const ctx = r.ctx;
+      for (const a of acts) {
+        const enabled = (a.key === 'aim') ? true
+                      : (a.key === 'cast') ? castReady
+                      : (a.key === 'descend') ? canDescend
+                      : true;
+        const glow = enabled
+          ? (a.key === 'aim'  ? (aimTarget ? `${IRON.ember}99` : autoExploring ? `${IRON.brass}aa` : null)
+           : a.key === 'cast' ? `${IRON.rune}aa`
+           : a.key === 'descend' ? `${IRON.brass}66`
+           : null)
+          : null;
+        drawIronPlate(ctx, a.x, a.y, a.w, a.h, { pressed: false, glow });
+        if (!enabled) {
+          ctx.save();
+          ctx.globalAlpha = 0.55;
+          ctx.fillStyle = '#0a0810';
+          ctx.fillRect(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
+          ctx.restore();
+        }
+        if (a.variant === 'aim') {
+          this._renderAimButton(r, a, false, enabled, aimTarget);
+        } else if (a.variant === 'cast') {
+          this._renderCastButton(r, a, false, castReady);
+        } else {
+          this._renderSideButton(r, a, false, enabled);
+        }
+      }
+    };
+    if (typeof r.drawCachedScreenRegionOnce === 'function') {
+      r.drawCachedScreenRegionOnce('mobile-actions', stackKey, stackRect, paintActions);
+    } else {
+      paintActions();
+    }
+
+    // Lightweight press highlight overlay (zero cache rebuild on tap).
+    if (!this.hasActivePress()) return;
+    const ctx = r.ctx;
     for (const a of acts) {
-      const pressed = this._isPressed(`act:${a.key}`);
-      const enabled = (a.key === 'aim') ? !!aimTarget
-                    : (a.key === 'cast') ? castReady
-                    : (a.key === 'descend') ? canDescend
-                    : true;
-      const glow = enabled
-        ? (a.key === 'aim'  ? `${IRON.ember}99`
-         : a.key === 'cast' ? `${IRON.rune}aa`
-         : a.key === 'descend' ? `${IRON.brass}66`
-         : null)
-        : null;
-      drawIronPlate(ctx, a.x, a.y, a.w, a.h, { pressed, glow });
-      if (!enabled) {
-        ctx.save();
-        ctx.globalAlpha = 0.55;
-        ctx.fillStyle = '#0a0810';
-        ctx.fillRect(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
-        ctx.restore();
-      }
-      if (a.variant === 'aim') {
-        this._renderAimButton(r, a, pressed, enabled, aimTarget);
-      } else if (a.variant === 'cast') {
-        this._renderCastButton(r, a, pressed, castReady);
-      } else {
-        this._renderSideButton(r, a, pressed, enabled);
-      }
+      if (!this._isPressed(`act:${a.key}`)) continue;
+      ctx.save();
+      ctx.fillStyle = 'rgba(241, 212, 154, 0.20)';
+      ctx.fillRect(a.x + 2, a.y + 2, a.w - 4, a.h - 4);
+      ctx.strokeStyle = IRON.ember;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
+      ctx.restore();
     }
   }
 
   _renderAimButton(r, a, pressed, enabled, target) {
     const ctx = r.ctx;
     const cy = a.y + a.h / 2;
-    drawReticle(ctx, a.x + 18, cy, 13, enabled);
-    const labelCol = enabled ? IRON.bone : IRON.boneDim;
-    const sub = target
-      ? `${MobileControls._truncate(target.name, 7)} ${target.distance}t`
-      : (enabled ? 'ready' : 'no target');
-    const subCol = target ? IRON.ember : IRON.boneDim;
-    MobileControls._drawActionText(r, a, 'AIM', sub, labelCol, subCol, !target);
-    if (target?.dir) {
-      r.drawText(dirArrowGlyph(target.dir), a.x + a.w - 14, cy, {
-        size: uiSize(12), bold: true, align: 'center', baseline: 'middle',
-        color: IRON.brass
-      });
+    const autoExploring = !!this._ctx?.autoExploring;
+    if (target) {
+      drawReticle(ctx, a.x + 18, cy, 13, true);
+      const sub = `${MobileControls._truncate(target.name, 7)} ${target.distance}t`;
+      MobileControls._drawActionText(r, a, 'AIM', sub, IRON.bone, IRON.ember, false);
+      if (target.dir) {
+        r.drawText(dirArrowGlyph(target.dir), a.x + a.w - 14, cy, {
+          size: uiSize(12), bold: true, align: 'center', baseline: 'middle',
+          color: IRON.brass
+        });
+      }
+      return;
     }
+    // Dual tactical slot: becomes Auto-Explore when no ranged target is in sight.
+    drawBrassJewel(ctx, a.x + 18, cy, 12, {
+      pressed: pressed || autoExploring,
+      variant: 'brass',
+      glyph: autoExploring ? '■' : '»'
+    });
+    MobileControls._drawActionText(
+      r, a,
+      autoExploring ? 'STOP' : 'AUTO',
+      autoExploring ? 'exploring' : 'explore',
+      autoExploring ? IRON.brassHi : IRON.bone,
+      autoExploring ? IRON.brass : IRON.boneDim,
+      !autoExploring
+    );
   }
 
   _renderCastButton(r, a, pressed, ready) {
@@ -546,9 +600,9 @@ export class MobileControls {
     if (spell) {
       sub = spell.cooldown > 0
         ? `cd ${spell.cooldown}`
-        : MobileControls._truncate(spell.name, 9);
+        : spell.name;
     }
-    MobileControls._drawActionText(r, a, 'CAST', sub, labelCol,
+    MobileControls._drawActionText(r, a, 'SKILL', sub, labelCol,
       ready ? IRON.rune : IRON.boneDim, !ready);
   }
 
@@ -595,8 +649,13 @@ export class MobileControls {
       size: uiSize(11), bold: true, family: FONT_DISPLAY, color: titleCol
     });
 
-    ctx.font = `${subItalic ? 'italic ' : ''}${uiSize(9)}px ${FONT_MONO}`;
+    let subSize = uiSize(9);
     let subText = sub || '';
+    ctx.font = `${subItalic ? 'italic ' : ''}${subSize}px ${FONT_MONO}`;
+    while (subSize > 8 && ctx.measureText(subText).width > textW) {
+      subSize -= 0.75;
+      ctx.font = `${subItalic ? 'italic ' : ''}${subSize}px ${FONT_MONO}`;
+    }
     while (subText.length > 1 && ctx.measureText(subText).width > textW) {
       subText = subText.slice(0, -1);
     }

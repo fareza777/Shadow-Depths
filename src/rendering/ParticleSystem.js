@@ -289,10 +289,19 @@ export class ParticleSystem {
 
   _pushText({ x, y, text, color, stroke, scale, life, pop = false }) {
     if (this._particles.length >= this._maxParticles) this._particles.shift();
+    // Stagger overlapping combat popups vertically so buff labels and damage numbers remain crisp.
+    let sy = y;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const collides = this._particles.some(
+        (p) => p.kind === 'text' && Math.abs(p.x - x) < 34 && Math.abs(p.y - sy) < 16
+      );
+      if (!collides) break;
+      sy -= 17;
+    }
     this._particles.push({
-      kind: 'text', x, y, text, color, stroke, scale, pop,
-      vx: (Math.random() - 0.5) * 12,
-      vy: -38,
+      kind: 'text', x, y: sy, text, color, stroke, scale, pop,
+      vx: (Math.random() - 0.5) * 10,
+      vy: -36,
       life, maxLife: life
     });
   }
@@ -399,18 +408,17 @@ export class ParticleSystem {
         ctx.fillRect(p.x - s / 2, p.y - s / 2, s, s);
       } else if (p.kind === 'beam') {
         const pulse = 1 - t;
-        ctx.globalAlpha = alpha * 0.9;
+        ctx.globalAlpha = alpha * 0.35;
         ctx.strokeStyle = p.color;
-        ctx.lineWidth = p.size + pulse * 5;
-        if (!this._leanCombatFx) {
-          ctx.shadowColor = p.color;
-          ctx.shadowBlur = 14;
-        }
+        ctx.lineWidth = (p.size + pulse * 5) * 1.9;
         ctx.beginPath();
         ctx.moveTo(p.x, p.y);
         const mx = (p.x + p.x2) / 2;
         const my = (p.y + p.y2) / 2 - TILE_SIZE * 0.18;
         ctx.quadraticCurveTo(mx, my, p.x2, p.y2);
+        ctx.stroke();
+        ctx.globalAlpha = alpha * 0.92;
+        ctx.lineWidth = p.size + pulse * 4;
         ctx.stroke();
         ctx.globalAlpha = alpha;
         ctx.strokeStyle = '#fff2c0';
@@ -421,15 +429,14 @@ export class ParticleSystem {
         const rad = p.size * grow;
         ctx.translate(p.x, p.y);
         ctx.rotate((1 - t) * Math.PI * (p.variant === 'storm' ? 1.6 : 0.35));
-        ctx.globalAlpha = alpha * 0.55;
+        ctx.globalAlpha = alpha * 0.24;
         ctx.strokeStyle = p.color;
-        ctx.lineWidth = p.variant === 'sanctuary' ? 3 : 2;
-        if (!this._leanCombatFx) {
-          ctx.shadowColor = p.color;
-          ctx.shadowBlur = 18;
-        }
+        ctx.lineWidth = p.variant === 'sanctuary' ? 7 : 5;
         ctx.beginPath();
         ctx.arc(0, 0, rad, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = alpha * 0.62;
+        ctx.lineWidth = p.variant === 'sanctuary' ? 3 : 2;
         ctx.stroke();
         ctx.globalAlpha = alpha * 0.42;
         for (let i = 0; i < 6; i++) {

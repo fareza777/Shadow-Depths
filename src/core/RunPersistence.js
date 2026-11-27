@@ -41,7 +41,10 @@ export class RunPersistence {
   }
 
   scheduleRunSave() {
-    if (this._runSaveQueued) return;
+    // True debounce: reset the pending save timer on every step so rapid
+    // walking/auto-explore never triggers synchronous localStorage I/O mid-stride.
+    // App background / floor descent / pause still flush immediately.
+    this.cancelPendingRunSave();
     this._runSaveQueued = true;
     const scheduleIdle = () => {
       this._runSaveTimer = 0;
@@ -49,7 +52,7 @@ export class RunPersistence {
         this._runSaveIdle = window.requestIdleCallback(() => {
           this._runSaveIdle = 0;
           this.flushRunSave();
-        }, { timeout: 900 });
+        }, { timeout: 1200 });
       } else {
         this._runSaveTimer = setTimeout(() => {
           this._runSaveTimer = 0;
@@ -57,7 +60,7 @@ export class RunPersistence {
         }, 120);
       }
     };
-    this._runSaveTimer = setTimeout(scheduleIdle, 260);
+    this._runSaveTimer = setTimeout(scheduleIdle, 650);
   }
 
   cancelPendingRunSave() {

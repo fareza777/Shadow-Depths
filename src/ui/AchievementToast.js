@@ -62,16 +62,13 @@ export class AchievementToast {
       g.addColorStop(1, IRON.plate0);
       ctx.fillStyle = g;
       ctx.fillRect(x, y, w, h);
-      // Brass border
+      // Brass border + soft outer rim (zero shadowBlur)
+      ctx.strokeStyle = BRASS + '44';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(x - 1, y - 1, w + 2, h + 2);
       ctx.strokeStyle = BRASS;
       ctx.lineWidth = 2;
       ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-      // Glow
-      ctx.shadowColor = BRASS;
-      ctx.shadowBlur = 12;
-      ctx.strokeStyle = BRASS;
-      ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-      ctx.shadowBlur = 0;
 
       // Trophy glyph
       renderer.drawText('★', x + 14, y + h / 2, {

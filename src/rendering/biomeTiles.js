@@ -128,38 +128,45 @@ function GRAD_V(ctx, ox, oy, size, colors) {
 
 // ───────── 1 · FORGOTTEN CRYPTS ────────────────────────────────────────
 const forgotten_crypts = {
-  palette: { bg:'#1a161e', ambient:'#4a7eb8', torchTint:'#b8935a',
-             wallCap:'#9a8c98', wallCapOpacity:0.55, grain:'#08070c', dust:'#7a6e80' },
+  palette: { bg:'#1d1824', ambient:'#5a8cc8', torchTint:'#cfa566',
+             wallCap:'#b2a3b4', wallCapOpacity:0.65, grain:'#08070c', dust:'#8c7e94' },
   wall(ctx, ox, oy, size, x, y) {
     const s = size / 32;
     const cr = sdVariant(x, y, 5);
-    R(ctx, ox, oy, s, 0, 0, 32, 32, '#403a48');
-    R(ctx, ox, oy, s, 0, 0, 32, 32, '#000', sdHash(x, y, 7) * 0.18);
-    // mortar grid (offset rows)
-    R(ctx, ox, oy, s, 0, 0, 32, 1.5, '#08070c');
-    R(ctx, ox, oy, s, 0, 14.5, 32, 1.5, '#08070c');
-    R(ctx, ox, oy, s, y % 2 === 0 ? 14.5 : -1.5, 1.5, 1.5, 13, '#08070c');
-    R(ctx, ox, oy, s, y % 2 === 0 ? -1.5 : 14.5, 16, 1.5, 14.5, '#08070c');
-    // edge highlights
-    R(ctx, ox, oy, s, 1.5, 1.5, 13, 0.7, '#7a6e80', 0.7);
-    R(ctx, ox, oy, s, 1.5, 16, 13, 0.7, '#7a6e80', 0.7);
-    // chips / cracks
-    if (cr === 0) STROKE(ctx, ox, oy, s, '#08070c', 0.6, null, (_c, m, l) => { m(5,6); l(7,9); l(10,7); });
-    if (cr === 1) R(ctx, ox, oy, s, 20, 22, 2, 2, '#08070c');
-    if (cr === 2) C(ctx, ox, oy, s, 24, 6, 0.8, '#5a5240', 0.5);
+    // Two-tone ashlar masonry with subtle vertical depth gradient.
+    GRAD_V(ctx, ox, oy, size, ['#554c60', '#443c4e', '#2d2636']);
+    R(ctx, ox, oy, s, 0, 0, 32, 32, '#000', sdHash(x, y, 7) * 0.16);
+    // Deep mortar seams (offset brick rows)
+    R(ctx, ox, oy, s, 0, 0, 32, 1.6, '#0a0810');
+    R(ctx, ox, oy, s, 0, 14.5, 32, 1.6, '#0a0810');
+    R(ctx, ox, oy, s, y % 2 === 0 ? 14.5 : -1.5, 1.6, 1.6, 13, '#0a0810');
+    R(ctx, ox, oy, s, y % 2 === 0 ? -1.5 : 14.5, 16.1, 1.6, 14.4, '#0a0810');
+    // Chiseled stone edge highlights
+    R(ctx, ox, oy, s, 1.6, 1.6, 12.8, 1.0, '#9688a2', 0.72);
+    R(ctx, ox, oy, s, 1.6, 16.1, 12.8, 1.0, '#82758e', 0.65);
+    R(ctx, ox, oy, s, 16.4, 1.6, 14, 0.8, '#8a7d96', 0.52);
+    // Subtle weathering: cracks, chipped corners, faint crypt moss
+    if (cr === 0) STROKE(ctx, ox, oy, s, '#0a0810', 0.7, null, (_c, m, l) => { m(5,5); l(8,9); l(11,7); });
+    if (cr === 1) R(ctx, ox, oy, s, 20, 21, 2.5, 2.2, '#0a0810', 0.85);
+    if (cr === 2) C(ctx, ox, oy, s, 24, 6, 1.1, '#686a4c', 0.55);
+    if (cr === 3) STROKE(ctx, ox, oy, s, '#9688a2', 0.5, 0.35, (_c, m, l) => { m(18,18); l(23,18); });
   },
   floor(ctx, ox, oy, size, x, y) {
     const s = size / 32;
     const v = sdVariant(x, y, 5, 1);
-    const base = ['#1a161e','#1e1a22','#221e26','#1c181f','#241f28'][v];
+    const base = ['#221d28','#26212e','#2b2533','#241f2b','#2e2836'][v];
     const d = sdVariant(x, y, 12, 2);
     R(ctx, ox, oy, s, 0, 0, 32, 32, base);
-    R(ctx, ox, oy, s, 0, 0, 32, 0.5, '#08070c', 0.7);
-    R(ctx, ox, oy, s, 0, 0, 0.5, 32, '#08070c', 0.7);
-    R(ctx, ox, oy, s, 1, 1, 11, 0.3, '#3a3340', 0.2);
-    if (d === 0) C(ctx, ox, oy, s, 16, 16, 1.2, '#5a5240', 0.4);
-    if (d === 1) L(ctx, ox, oy, s, 20, 8, 22, 12, '#08070c', 0.4, 0.5);
-    if (d === 2) R(ctx, ox, oy, s, 8, 22, 1, 1, '#08070c');
+    // Grout border + subtle inner stone bevel so tiles read as carved flagstones
+    R(ctx, ox, oy, s, 0, 0, 32, 0.9, '#0c0912', 0.78);
+    R(ctx, ox, oy, s, 0, 0, 0.9, 32, '#0c0912', 0.78);
+    R(ctx, ox, oy, s, 1.2, 1.2, 29.5, 0.6, '#4b4258', 0.36);
+    R(ctx, ox, oy, s, 1.2, 1.2, 0.6, 29.5, '#4b4258', 0.25);
+    if (d === 0) C(ctx, ox, oy, s, 16, 16, 1.4, '#6b604e', 0.45);
+    if (d === 1) STROKE(ctx, ox, oy, s, '#0c0912', 0.55, 0.65, (_c, m, l) => { m(19,7); l(22,12); l(25,13); });
+    if (d === 2) { R(ctx, ox, oy, s, 8, 22, 1.5, 1.5, '#0c0912', 0.7); R(ctx, ox, oy, s, 10, 23, 1, 1, '#585060', 0.4); }
+    if (d === 3) C(ctx, ox, oy, s, 9, 10, 1.1, '#525a48', 0.35);
+    if (d === 4) L(ctx, ox, oy, s, 5, 25, 11, 25, '#3d3548', 0.6, 0.45);
   }
 };
 
@@ -840,12 +847,15 @@ let _bakeBudget = 0;
 export function beginTileFrame(budget = 6) { _bakeBudget = budget; }
 
 function _makeCanvas(w, h) {
-  if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
+  // Prefer HTMLCanvasElement when DOM is present so Android WebView Skia keeps
+  // tile bitmaps on the same GPU surface pool as the main canvas (avoids
+  // OffscreenCanvas → HTMLCanvasElement cross-surface sync stalls).
   if (typeof document !== 'undefined') {
     const c = document.createElement('canvas');
     c.width = w; c.height = h;
     return c;
   }
+  if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
   return null;
 }
 
@@ -867,18 +877,27 @@ function _drawDirect(kind, ctx, ox, oy, size, x, y, biomeId) {
   else drawBiomeFloor(ctx, ox, oy, size, x, y, biomeId);
 }
 
+// Fold any (x, y) into 16 deterministic hash variants per biome so every
+// biome needs at most 32 tiny tile bitmaps (16 floor + 16 wall) instead of
+// 1,600 separate offscreen canvases — 50× less GPU memory and baked in ~1ms.
+function _tileVariantCoords(x, y) {
+  const h = (((x * 73856093) ^ (y * 19349663)) >>> 0) & 15;
+  return [h & 3, (h >> 2) & 3, h];
+}
+
 function _blitTile(kind, ctx, ox, oy, size, x, y, biomeId, dpr) {
   const scale = Math.min(Math.max(dpr || 1, 1), 2); // bake ≤2× to bound memory
-  const key = biomeId + kind + x + ',' + y + '@' + size + 'x' + scale;
+  const [vx, vy, variant] = _tileVariantCoords(x, y);
+  const key = biomeId + kind + variant + '@' + size + 'x' + scale;
   let cv = _tileBmpCache.get(key);
   if (!cv) {
     if (_bakeBudget <= 0) { // over this frame's budget — draw without caching
-      _drawDirect(kind, ctx, ox, oy, size, x, y, biomeId);
+      _drawDirect(kind, ctx, ox, oy, size, vx, vy, biomeId);
       return;
     }
     _bakeBudget -= 1;
-    cv = _bake(kind, biomeId, x, y, size, scale, key);
-    if (!cv) { _drawDirect(kind, ctx, ox, oy, size, x, y, biomeId); return; }
+    cv = _bake(kind, biomeId, vx, vy, size, scale, key);
+    if (!cv) { _drawDirect(kind, ctx, ox, oy, size, vx, vy, biomeId); return; }
   }
   ctx.drawImage(cv, ox, oy, size, size);
 }

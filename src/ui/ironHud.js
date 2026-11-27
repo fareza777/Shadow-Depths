@@ -48,27 +48,15 @@ export function drawIronPlate(ctx, x, y, w, h, opts = {}) {
   ctx.fillStyle = g;
   ctx.fillRect(x, y, w, h);
 
-  // Hammered texture: scattered radial highlights & pits
+  // Lightweight hammered sheen (zero radial-gradient allocations per plate).
   ctx.save();
-  ctx.globalAlpha = pressed ? 0.06 : 0.10;
-  ctx.fillStyle = '#a09aa0';
-  for (const [px, py, rad] of [[0.22, 0.28, 0.22], [0.72, 0.62, 0.20], [0.42, 0.85, 0.18]]) {
-    const cx = x + w * px, cy = y + h * py;
-    const rg = ctx.createRadialGradient(cx, cy, 0, cx, cy, w * rad);
-    rg.addColorStop(0, 'rgba(160,150,160,0.9)');
-    rg.addColorStop(1, 'rgba(160,150,160,0)');
-    ctx.fillStyle = rg;
-    ctx.fillRect(x, y, w, h);
-  }
-  ctx.globalAlpha = 0.22;
-  for (const [px, py] of [[0.38, 0.82], [0.88, 0.12]]) {
-    const cx = x + w * px, cy = y + h * py;
-    const rg = ctx.createRadialGradient(cx, cy, 0, cx, cy, w * 0.28);
-    rg.addColorStop(0, 'rgba(15,12,18,0.7)');
-    rg.addColorStop(1, 'rgba(15,12,18,0)');
-    ctx.fillStyle = rg;
-    ctx.fillRect(x, y, w, h);
-  }
+  ctx.globalAlpha = pressed ? 0.05 : 0.09;
+  ctx.fillStyle = '#b4a8b4';
+  ctx.fillRect(x + w * 0.14, y + h * 0.22, w * 0.24, Math.max(2, h * 0.12));
+  ctx.fillRect(x + w * 0.62, y + h * 0.56, w * 0.20, Math.max(2, h * 0.10));
+  ctx.globalAlpha = 0.16;
+  ctx.fillStyle = '#0c0910';
+  ctx.fillRect(x + w * 0.30, y + h * 0.72, w * 0.26, Math.max(2, h * 0.12));
   ctx.restore();
 
   // Top highlight + bottom shadow (bevel)
@@ -82,12 +70,14 @@ export function drawIronPlate(ctx, x, y, w, h, opts = {}) {
   ctx.lineWidth = 2;
   ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
 
-  // Outer glow
+  // Outer glow — layered crisp strokes instead of slow Skia shadowBlur!
   if (glow) {
     ctx.save();
-    ctx.shadowColor = glow;
-    ctx.shadowBlur = 12;
+    ctx.globalAlpha = 0.24;
     ctx.strokeStyle = glow;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
+    ctx.globalAlpha = 0.95;
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
     ctx.restore();
@@ -102,31 +92,32 @@ export function drawIronPlate(ctx, x, y, w, h, opts = {}) {
   }
 }
 
-/** Small hemispherical iron rivet (steel-silver radial). */
+/** Small hemispherical iron rivet (fast 2-circle highlight, zero gradients). */
 export function drawIronRivet(ctx, cx, cy, r = 2.5) {
-  const g = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, 0, cx, cy, r);
-  g.addColorStop(0, '#9a8e9a');
-  g.addColorStop(0.65, '#2a2230');
-  g.addColorStop(1, IRON.ink);
-  ctx.fillStyle = g;
+  ctx.fillStyle = '#2c2432';
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#9a8e9a';
+  ctx.beginPath();
+  ctx.arc(cx - r * 0.28, cy - r * 0.28, r * 0.42, 0, Math.PI * 2);
   ctx.fill();
 }
 
-/** Brass rivet — used on corner gussets and brass-trimmed accents. */
+/** Brass rivet — fast 2-circle highlight + ink ring (zero gradient churn). */
 export function drawBrassRivet(ctx, cx, cy, r = 3) {
-  const g = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, 0, cx, cy, r);
-  g.addColorStop(0, IRON.brassHi);
-  g.addColorStop(0.4, IRON.brass);
-  g.addColorStop(0.85, IRON.brassDark);
-  g.addColorStop(1, IRON.brassDeep);
-  ctx.fillStyle = g;
+  ctx.fillStyle = IRON.brassDark;
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.fill();
+  ctx.fillStyle = IRON.brassHi;
+  ctx.beginPath();
+  ctx.arc(cx - r * 0.26, cy - r * 0.26, r * 0.45, 0, Math.PI * 2);
+  ctx.fill();
   ctx.strokeStyle = IRON.ink;
-  ctx.lineWidth = 1;
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.stroke();
 }
 

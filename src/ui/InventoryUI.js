@@ -338,10 +338,78 @@ export class InventoryUI {
     this._renderHeader(renderer, player);
     this._renderTabs(renderer, player);
     this._renderGrid(renderer, player);
+    this._renderEquippedStrip(renderer, player);
     this._renderDetailCard(renderer, player);
     this._renderActionButtons(renderer, player);
     // Tooltip rendered last so it sits on top of everything else.
     if (this.tooltip) this.tooltip.render(renderer);
+  }
+
+  _renderEquippedStrip(r, player) {
+    if (IS_LANDSCAPE) return;
+    const grid = this._gridGeometry();
+    const view = this._filteredView(player);
+    const rows = Math.max(3, Math.ceil(Math.max(view.length, player.inventory.size) / COLS));
+    const gridBottom = grid.startY + rows * (SLOT_SIZE + SLOT_PADDING);
+    const buttons = this._buttonLayout();
+    const detailTop = buttons[0].y - DETAIL_H - 8;
+    const availH = detailTop - gridBottom - 16;
+    if (availH < 86) return;
+
+    const ctx = r.ctx;
+    const x = 12;
+    const w = CANVAS_WIDTH - 24;
+    const cardH = Math.min(132, availH);
+    const y = gridBottom + Math.round((availH - cardH) / 2) + 8;
+
+    drawInsetCard(ctx, x, y, w, cardH, { borderColor: IRON_PALETTE.brassDark });
+    ctx.save();
+    ctx.font = `bold ${uiSize(8.5)}px ${FONT_DISPLAY}`;
+    ctx.fillStyle = IRON_PALETTE.brass;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    drawSpacedText(ctx, 'EQUIPPED LOADOUT', x + 84, y + 10, 1.5);
+    ctx.restore();
+
+    const statsSummary = `ATK ${player.totalAtk()} · DEF ${player.totalDef()} · CRIT ${Math.round(player.critChance() * 100)}%`;
+    r.drawText(statsSummary, x + w - 12, y + 9, {
+      size: uiSize(9), bold: true, align: 'right', family: FONT_MONO, color: IRON_PALETTE.bone
+    });
+
+    const eqSlots = [
+      { key: 'weapon',   label: 'WPN',  item: player.weapon },
+      { key: 'helm',     label: 'HELM', item: player.helm },
+      { key: 'armor',    label: 'BODY', item: player.armor },
+      { key: 'legs',     label: 'LEGS', item: player.legs },
+      { key: 'necklace', label: 'NECK', item: player.necklace },
+      { key: 'ring',     label: 'RING', item: player.ring }
+    ];
+    const gap = 6;
+    const padX = 12;
+    const boxW = Math.floor((w - padX * 2 - gap * 5) / 6);
+    const boxH = Math.min(64, cardH - 42);
+    const boxY = y + 30;
+
+    for (let i = 0; i < eqSlots.length; i++) {
+      const s = eqSlots[i];
+      const bx = x + padX + i * (boxW + gap);
+      drawIronSlot(ctx, bx, boxY, boxW, boxH, {
+        selected: false,
+        rarity: s.item?.rarity,
+        empty: !s.item
+      });
+      if (s.item) {
+        const iconSize = Math.min(boxW - 14, boxH - 22);
+        r.sprites.draw(s.item.spriteKey, ctx,
+          bx + (boxW - iconSize) / 2,
+          boxY + 5,
+          { size: iconSize });
+      }
+      r.drawText(s.label, bx + boxW / 2, boxY + boxH - 6, {
+        size: uiSize(7.5), bold: true, align: 'center', baseline: 'bottom',
+        family: FONT_MONO, color: s.item ? IRON_PALETTE.brass : IRON_PALETTE.boneDim
+      });
+    }
   }
 
   _renderHeader(r, player) {
@@ -501,10 +569,8 @@ export class InventoryUI {
     ctx.fillStyle = IRON_PALETTE.ink;
     ctx.fillRect(iconX, iconY, iconSize, iconSize);
     ctx.save();
-    ctx.shadowColor = col;
-    ctx.shadowBlur = 10;
     ctx.strokeStyle = col;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 1.5;
     ctx.strokeRect(iconX + 0.5, iconY + 0.5, iconSize - 1, iconSize - 1);
     ctx.restore();
     r.sprites.draw(sel.spriteKey, r.ctx, iconX + 4, iconY + 4, { size: iconSize - 8 });

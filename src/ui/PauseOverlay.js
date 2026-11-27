@@ -103,14 +103,12 @@ export class PauseOverlay {
     const p = this._panelRect();
     drawIronPanel(ctx, p.x, p.y, p.w, p.h);
 
-    // PAUSED title (centered, brass, spaced) + glow.
+    // PAUSED title (centered, brass, spaced — zero shadowBlur).
     ctx.save();
     ctx.font = `bold ${uiSize(30)}px ${FONT_DISPLAY}`;
     ctx.fillStyle = IRON_PALETTE.brass;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.shadowColor = IRON_PALETTE.brass + '88';
-    ctx.shadowBlur = 16;
     drawSpacedText(ctx, t('pause.title'),
       CANVAS_WIDTH / 2, p.y + 42, 8);
     ctx.restore();

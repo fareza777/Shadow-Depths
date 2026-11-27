@@ -11,7 +11,6 @@
  * Anything that needs per-frame work subscribes to 'tick' on the bus.
  */
 import { LOG } from '../config/constants.js';
-import { prefersLeanCombatFx } from '../config/layoutMetrics.js';
 import { perfMeter } from '../debug/PerfMeter.js';
 
 export class GameLoop {
@@ -35,14 +34,13 @@ export class GameLoop {
     this._accumDt = 0;
     this._maxDt = 1 / 15; // clamp to avoid huge jumps after tab-switch
 
-    // Adaptive frame pacing. Budget phones can't hold 60fps redrawing the
-    // whole world; a ragged 40–55fps reads as stutter. Prefer a steady 30fps
-    // on lean/mobile builds, then lift to 60 only when work stays cheap.
+    // Target smooth 60 FPS across all displays; only drop to 30 if real frame
+    // work sustains > 24ms, and recover immediately once below 16ms.
     this._lastWorkTs = 0;
     this._lastRenderTs = 0;
-    this._frameEma = 16;
-    this._preferSteady30 = prefersLeanCombatFx();
-    this._targetMs = this._preferSteady30 ? 1000 / 30 : 1000 / 60;
+    this._frameEma = 8;
+    this._preferSteady30 = false;
+    this._targetMs = 1000 / 60;
     this._loop = this._loop.bind(this);
   }
 
@@ -96,8 +94,12 @@ export class GameLoop {
 
     // Carry the schedule's residual across refresh callbacks. Resetting the
     // deadline to ts on each rendered frame caps 90Hz displays at 45fps.
+    // On 60Hz Android Choreographer, rAF timestamps naturally jitter ±1.5ms;
+    // a 2.5ms tolerance at 60 FPS prevents dropping 60Hz frames down to 30 FPS
+    // while still cleanly pacing 90/120/144/240Hz displays.
+    const tol = this._targetMs >= 30 ? 0.5 : 2.5;
     const since = this._lastWorkTs ? ts - this._lastWorkTs : this._targetMs;
-    if (since < this._targetMs - 0.5) {
+    if (since < this._targetMs - tol) {
       this._rafId = requestAnimationFrame(this._loop);
       return;
     }
@@ -137,11 +139,11 @@ export class GameLoop {
 
     const work = performance.now() - workStart;
     perfMeter.endFrame(work);
-    this._frameEma += (work - this._frameEma) * 0.1;
-    // Hysteresis: drop to 30 when hot, lift to 60 only when clearly cheap.
-    // Lean builds stay at 30 unless work is very light (<10ms).
-    if (this._frameEma > 18) this._targetMs = 1000 / 30;
-    else if (this._frameEma < (this._preferSteady30 ? 10 : 13)) this._targetMs = 1000 / 60;
+    // Clamp single-frame spikes (e.g. floor generation) so they don't kick the
+    // loop down to 30 FPS unnecessarily.
+    this._frameEma += (Math.min(work, 40) - this._frameEma) * 0.1;
+    if (this._frameEma > 28) this._targetMs = 1000 / 30;
+    else if (this._frameEma < 20) this._targetMs = 1000 / 60;
 
     this._rafId = requestAnimationFrame(this._loop);
   }

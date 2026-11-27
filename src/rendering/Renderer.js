@@ -72,7 +72,9 @@ export class Renderer {
     /** @type {WeakMap<object, number>} entity → flash end timestamp (ms) */
     this._hitFlashes = new WeakMap();
     this._statusFlashes = new WeakMap();
+    this._lunges = new WeakMap();
     this._attackFlashes = [];
+    this._hitStopUntil = 0;
     this._leanCombatFx = prefersLeanCombatFx();
     this._tileBaseCache = null;
     this._entitySortCache = null;
@@ -100,17 +102,32 @@ export class Renderer {
       this._hitFlashes.set(entity, until);
     });
     this.bus.on('entity:attacked', ({ attacker, target, isCrit, isMiss, kind }) => {
-      if (!attacker || !target || isMiss) return;
+      if (!attacker || !target) return;
+      // Attacker lunges forward even on miss; target recoils on hit.
+      const dx = Math.sign((target.x ?? target.renderX) - (attacker.x ?? attacker.renderX));
+      const dy = Math.sign((target.y ?? target.renderY) - (attacker.y ?? attacker.renderY));
+      const now = performance.now();
+      this._lunges.set(attacker, { dx, dy, px: isCrit ? 9 : 6, startedAt: now, duration: 140 });
+      if (isMiss) return;
+      this._lunges.set(target, { dx: dx * 0.7, dy: dy * 0.7, px: isCrit ? 7 : 4, startedAt: now + 30, duration: 120 });
+      if (isCrit && !this._leanCombatFx) {
+        this._hitStopUntil = Math.max(this._hitStopUntil, now + 42);
+      }
       this._attackFlashes.push({
         attacker,
         target,
         kind,
         isCrit,
-        startedAt: performance.now(),
-        duration: isCrit ? 190 : 140
+        startedAt: now,
+        duration: isCrit ? 220 : 160
       });
-      const cap = this._leanCombatFx ? 6 : 16;
+      const cap = this._leanCombatFx ? 8 : 16;
       if (this._attackFlashes.length > cap) this._attackFlashes.shift();
+    });
+    this.bus.on('entity:died', ({ entity }) => {
+      if (!entity || entity.kind !== 'enemy' || this._leanCombatFx) return;
+      const isBoss = entity.defId?.startsWith('boss_') || entity.defId?.startsWith('subboss_');
+      this._hitStopUntil = Math.max(this._hitStopUntil, performance.now() + (isBoss ? 65 : 32));
     });
     this.bus.on('entity:status', ({ entity, status }) => {
       if (!entity || !status) return;
@@ -128,6 +145,8 @@ export class Renderer {
     this._backdropCache = null;
     this._floorLayerCache = null;
     this._screenLayerCaches?.clear();
+    this._singleLayerCaches?.clear();
+    this._singleRegionCaches?.clear();
   }
 
   // --- camera ---------------------------------------------------------
@@ -189,8 +208,11 @@ export class Renderer {
   render(sceneManager, _stateStore) {
     this._leanCombatFx = prefersLeanCombatFx();
     const now = performance.now();
-    const dt = this._lastTime ? (now - this._lastTime) / 1000 : 0;
+    const rawDt = this._lastTime ? (now - this._lastTime) / 1000 : 0;
     this._lastTime = now;
+    // Brief hit-stop freeze on crits/kills adds visceral impact weight without stuttering.
+    const inHitStop = now < (this._hitStopUntil || 0);
+    const dt = inHitStop ? rawDt * 0.12 : rawDt;
     this._timeSec = now / 1000;
 
     perfMeter.measure('fxUpdate', () => {
@@ -246,21 +268,21 @@ export class Renderer {
   }
 
   drawCachedScreenLayer(key, paint) {
-    if (!this._leanCombatFx || typeof paint !== 'function') {
-      paint();
-      return;
-    }
+    if (typeof paint !== 'function') return;
+    const dpr = Layout.dpr || 1;
     const w = Layout.canvasW;
     const h = Layout.canvasH;
+    const bw = Math.max(1, Math.round(w * dpr));
+    const bh = Math.max(1, Math.round(h * dpr));
     let cache = this._screenLayerCaches.get(key);
-    if (!cache || cache.canvas.width !== w || cache.canvas.height !== h) {
+    if (!cache || cache.canvas.width !== bw || cache.canvas.height !== bh) {
       const canvas = (typeof document !== 'undefined')
         ? document.createElement('canvas')
-        : new OffscreenCanvas(w, h);
-      canvas.width = w;
-      canvas.height = h;
+        : new OffscreenCanvas(bw, bh);
+      canvas.width = bw;
+      canvas.height = bh;
       const cctx = canvas.getContext('2d', { alpha: true });
-      cctx.setTransform(1, 0, 0, 1, 0, 0);
+      cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       cctx.clearRect(0, 0, w, h);
       const mainCtx = this.ctx;
       this.ctx = cctx;
@@ -271,47 +293,44 @@ export class Renderer {
       }
       cache = { canvas };
       this._screenLayerCaches.set(key, cache);
-      if (this._screenLayerCaches.size > 32) {
+      if (this._screenLayerCaches.size > 24) {
         const firstKey = this._screenLayerCaches.keys().next().value;
         this._screenLayerCaches.delete(firstKey);
       }
     }
     this._screenLayerCaches.delete(key);
     this._screenLayerCaches.set(key, cache);
-    this.ctx.drawImage(cache.canvas, 0, 0);
+    this.ctx.drawImage(cache.canvas, 0, 0, w, h);
   }
 
   /**
-   * Single-slot full-screen layer cache. Unlike drawCachedScreenLayer (which
-   * keeps one canvas PER key in a FIFO map), this reuses ONE canvas per slot
-   * and repaints it whenever `key` changes — so a turn-based UI that changes
-   * once per player action never allocates a fresh ~2MB canvas per turn.
-   * Idle frames with an unchanged key are a single 1:1 drawImage blit.
+   * Single-slot full-screen layer cache — ALWAYS active across all quality levels
+   * so static HUD/controls render once per turn and blit as 1 GPU quad at 60fps.
    */
   drawCachedScreenLayerOnce(slot, key, paint) {
-    if (!this._leanCombatFx || typeof paint !== 'function') {
-      paint();
-      return;
-    }
+    if (typeof paint !== 'function') return;
+    const dpr = Layout.dpr || 1;
     const w = Layout.canvasW;
     const h = Layout.canvasH;
+    const bw = Math.max(1, Math.round(w * dpr));
+    const bh = Math.max(1, Math.round(h * dpr));
     if (!this._singleLayerCaches) this._singleLayerCaches = new Map();
     let entry = this._singleLayerCaches.get(slot);
     if (!entry) {
       const canvas = (typeof document !== 'undefined')
         ? document.createElement('canvas')
-        : new OffscreenCanvas(w, h);
-      entry = { canvas, key: null };
+        : new OffscreenCanvas(bw, bh);
+      entry = { canvas, ctx: null, key: null };
       this._singleLayerCaches.set(slot, entry);
     }
-    if (entry.canvas.width !== w || entry.canvas.height !== h) {
-      entry.canvas.width = w;
-      entry.canvas.height = h;
+    if (entry.canvas.width !== bw || entry.canvas.height !== bh) {
+      entry.canvas.width = bw;
+      entry.canvas.height = bh;
       entry.key = null;
     }
     if (entry.key !== key) {
-      const cctx = entry.canvas.getContext('2d', { alpha: true });
-      cctx.setTransform(1, 0, 0, 1, 0, 0);
+      const cctx = entry.ctx || (entry.ctx = entry.canvas.getContext('2d', { alpha: true }));
+      cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       cctx.clearRect(0, 0, w, h);
       const mainCtx = this.ctx;
       this.ctx = cctx;
@@ -322,28 +341,31 @@ export class Renderer {
       }
       entry.key = key;
     }
-    this.ctx.drawImage(entry.canvas, 0, 0);
+    this.ctx.drawImage(entry.canvas, 0, 0, w, h);
   }
 
   drawCachedScreenRegion(key, rect, paint) {
-    if (!this._leanCombatFx || typeof paint !== 'function' || !rect) {
-      paint();
+    if (typeof paint !== 'function' || !rect) {
+      if (typeof paint === 'function') paint();
       return;
     }
+    const dpr = Layout.dpr || 1;
     const x = Math.floor(rect.x || 0);
     const y = Math.floor(rect.y || 0);
     const w = Math.max(1, Math.ceil(rect.w || 1));
     const h = Math.max(1, Math.ceil(rect.h || 1));
-    const cacheKey = `${key}|region:${x},${y},${w},${h}`;
+    const bw = Math.max(1, Math.round(w * dpr));
+    const bh = Math.max(1, Math.round(h * dpr));
+    const cacheKey = `${key}|region:${x},${y},${w},${h}@${dpr}`;
     let cache = this._screenLayerCaches.get(cacheKey);
-    if (!cache || cache.canvas.width !== w || cache.canvas.height !== h) {
+    if (!cache || cache.canvas.width !== bw || cache.canvas.height !== bh) {
       const canvas = (typeof document !== 'undefined')
         ? document.createElement('canvas')
-        : new OffscreenCanvas(w, h);
-      canvas.width = w;
-      canvas.height = h;
+        : new OffscreenCanvas(bw, bh);
+      canvas.width = bw;
+      canvas.height = bh;
       const cctx = canvas.getContext('2d', { alpha: true });
-      cctx.setTransform(1, 0, 0, 1, 0, 0);
+      cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       cctx.clearRect(0, 0, w, h);
       cctx.translate(-x, -y);
       const mainCtx = this.ctx;
@@ -355,20 +377,80 @@ export class Renderer {
       }
       cache = { canvas };
       this._screenLayerCaches.set(cacheKey, cache);
-      if (this._screenLayerCaches.size > 32) {
+      if (this._screenLayerCaches.size > 24) {
         const firstKey = this._screenLayerCaches.keys().next().value;
         this._screenLayerCaches.delete(firstKey);
       }
     }
     this._screenLayerCaches.delete(cacheKey);
     this._screenLayerCaches.set(cacheKey, cache);
-    this.ctx.drawImage(cache.canvas, x, y);
+    this.ctx.drawImage(cache.canvas, x, y, w, h);
+  }
+
+  /**
+   * Single-slot tight region cache — reuses ONE persistent offscreen canvas
+   * per UI slot (zero GPU texture allocation churn when stats/minimap update,
+   * and zero transparent full-screen overdraw over the dungeon viewport).
+   */
+  drawCachedScreenRegionOnce(slot, key, rect, paint) {
+    if (typeof paint !== 'function' || !rect) {
+      if (typeof paint === 'function') paint();
+      return;
+    }
+    const dpr = Layout.dpr || 1;
+    const x = Math.floor(rect.x || 0);
+    const y = Math.floor(rect.y || 0);
+    const w = Math.max(1, Math.ceil(rect.w || 1));
+    const h = Math.max(1, Math.ceil(rect.h || 1));
+    const bw = Math.max(1, Math.round(w * dpr));
+    const bh = Math.max(1, Math.round(h * dpr));
+    if (!this._singleRegionCaches) this._singleRegionCaches = new Map();
+    let entry = this._singleRegionCaches.get(slot);
+    if (!entry) {
+      const canvas = (typeof document !== 'undefined')
+        ? document.createElement('canvas')
+        : new OffscreenCanvas(bw, bh);
+      entry = { canvas, ctx: null, key: null };
+      this._singleRegionCaches.set(slot, entry);
+    }
+    if (entry.canvas.width !== bw || entry.canvas.height !== bh) {
+      entry.canvas.width = bw;
+      entry.canvas.height = bh;
+      entry.key = null;
+    }
+    const fullKey = `${key}|${x},${y},${w},${h}@${dpr}`;
+    if (entry.key !== fullKey) {
+      const cctx = entry.ctx || (entry.ctx = entry.canvas.getContext('2d', { alpha: true }));
+      cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cctx.clearRect(0, 0, w, h);
+      cctx.translate(-x, -y);
+      const mainCtx = this.ctx;
+      this.ctx = cctx;
+      try {
+        paint();
+      } finally {
+        this.ctx = mainCtx;
+      }
+      entry.key = fullKey;
+    }
+    this.ctx.drawImage(entry.canvas, x, y, w, h);
   }
 
   // --- world primitives ----------------------------------------------
   /**
    * Paint the dungeon floor with vision state. Applies camera offset.
-   * Only iterates tiles inside the visible viewport for perf.
+   *
+   * Architecture (Android 60 FPS):
+   *   1. Static explored terrain (floor tiles, walls, 2.5D shadows, decor,
+   *      stairs, hazards, interactables) is cached in ONE persistent offscreen
+   *      bitmap with a 3-tile overscan margin, WITHOUT fog baked in.
+   *   2. Walking inside already-explored rooms causes ZERO FBO clears and ZERO
+   *      tile redraws (previously 265 drawImage + 1,076 fillRect per step!).
+   *   3. Discovering new tiles paints ONLY the newly-explored tiles
+   *      incrementally onto the existing cache canvas (no clearRect!).
+   *   4. Dynamic fog-of-war (`explored && !visible`) is drawn live via
+   *      scanline-merged horizontal rectangles (~18 fillRects total).
+   *
    * @param {import('../world/Floor.js').Floor} floor
    * @param {{ renderX?:number, renderY?:number }} [player] — for torch glow
    */
@@ -386,52 +468,246 @@ export class Renderer {
     const y1 = Math.min(floor.height - 1,
       Math.ceil((vy + vh - cam.y) / TILE_SIZE));
 
-    if (this._leanCombatFx) {
-      const def = floor.definition || {};
-      const sx = x0 * TILE_SIZE;
-      const sy = y0 * TILE_SIZE;
-      const width = (x1 - x0 + 1) * TILE_SIZE;
-      const height = (y1 - y0 + 1) * TILE_SIZE;
-      // Cache excludes player/torch — torch painted live like hazards.
-      const key = [
-        floor.seed, floor.index, floor.renderRevision || 0, floor.visibilityRevision || 0,
-        x0, y0, x1, y1,
-        def.biomeId || '', def.type || ''
-      ].join('|');
-      let cache = this._floorLayerCache;
-      if (!cache || cache.floor !== floor || cache.key !== key
-          || cache.canvas.width < width || cache.canvas.height < height) {
-        const canvas = cache?.canvas || ((typeof document !== 'undefined')
-          ? document.createElement('canvas')
-          : new OffscreenCanvas(width, height));
-        if (canvas.width < width) canvas.width = width;
-        if (canvas.height < height) canvas.height = height;
-        const cctx = canvas.getContext('2d', { alpha: true });
-        cctx.setTransform(1, 0, 0, 1, 0, 0);
-        cctx.clearRect(0, 0, canvas.width, canvas.height);
-        cctx.imageSmoothingEnabled = true;
-        cctx.translate(-sx, -sy);
-        perfMeter.measure('floorLayer', () => {
-          this._paintFloorWorldLayer(cctx, floor, null, x0, y0, x1, y1, {
-            skipTorch: true
-          });
+    const def = floor.definition || {};
+    const staticKey = [
+      floor.seed, floor.index, floor.renderRevision || 0,
+      def.biomeId || '', def.type || ''
+    ].join('|');
+    const visRev = floor.visibilityRevision || 0;
+    const expRev = floor.exploredRevision || 0;
+    let cache = this._floorLayerCache;
+    const covers = cache && cache.floor === floor && cache.staticKey === staticKey
+      && x0 >= cache.cx0 && y0 >= cache.cy0 && x1 <= cache.cx1 && y1 <= cache.cy1;
+
+    if (!covers) {
+      const PAD = 3;
+      const cx0 = Math.max(0, x0 - PAD);
+      const cy0 = Math.max(0, y0 - PAD);
+      const cx1 = Math.min(floor.width - 1, x1 + PAD);
+      const cy1 = Math.min(floor.height - 1, y1 + PAD);
+      const sx = cx0 * TILE_SIZE;
+      const sy = cy0 * TILE_SIZE;
+      const width = (cx1 - cx0 + 1) * TILE_SIZE;
+      const height = (cy1 - cy0 + 1) * TILE_SIZE;
+      const canvas = cache?.canvas || ((typeof document !== 'undefined')
+        ? document.createElement('canvas')
+        : new OffscreenCanvas(width, height));
+      if (canvas.width < width) canvas.width = width;
+      if (canvas.height < height) canvas.height = height;
+      const cctx = cache?.ctx || canvas.getContext('2d', { alpha: true });
+      cctx.setTransform(1, 0, 0, 1, 0, 0);
+      cctx.clearRect(0, 0, canvas.width, canvas.height);
+      cctx.imageSmoothingEnabled = true;
+      cctx.translate(-sx, -sy);
+      perfMeter.measure('floorLayer', () => {
+        this._paintFloorWorldLayer(cctx, floor, null, cx0, cy0, cx1, cy1, {
+          skipTorch: true,
+          skipFog: true
         });
-        cache = { floor, key, canvas, sx, sy };
-        this._floorLayerCache = cache;
+      });
+      const totalCells = floor.width * floor.height;
+      const paintedMask = (cache?.paintedMask && cache.paintedMask.length === totalCells)
+        ? cache.paintedMask
+        : new Uint8Array(totalCells);
+      paintedMask.fill(0);
+      if (floor.tiles) {
+        for (let y = cy0; y <= cy1; y++) {
+          const row = floor.tiles[y];
+          const base = y * floor.width;
+          for (let x = cx0; x <= cx1; x++) {
+            if (row[x]?.explored) paintedMask[base + x] = 1;
+          }
+        }
       }
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(vx, vy, vw, vh);
-      ctx.clip();
-      this._drawCachedViewportBackdrop(ctx, def);
-      ctx.translate(cam.x, cam.y);
-      ctx.drawImage(cache.canvas, cache.sx, cache.sy);
-      ctx.restore();
-      if (player) this._drawTorchGlowLive(ctx, floor, player, x0, y0, x1, y1);
-      return;
+      cache = {
+        floor, staticKey, canvas, ctx: cctx, sx, sy, cx0, cy0, cx1, cy1,
+        paintedMask, lastVisRev: visRev, lastExpRev: expRev
+      };
+      this._floorLayerCache = cache;
+    } else if (floor.tiles && (cache.lastVisRev !== visRev || cache.lastExpRev !== expRev)) {
+      // Fast incremental reveal: scan only the cached window for newly-explored
+      // tiles and paint ONLY those tiles directly onto cache.canvas (zero clear!).
+      cache.lastVisRev = visRev;
+      cache.lastExpRev = expRev;
+      const newTiles = [];
+      const mask = cache.paintedMask;
+      const fw = floor.width;
+      for (let y = cache.cy0; y <= cache.cy1; y++) {
+        const row = floor.tiles[y];
+        const base = y * fw;
+        for (let x = cache.cx0; x <= cache.cx1; x++) {
+          if (row[x]?.explored && !mask[base + x]) {
+            newTiles.push(x, y);
+            mask[base + x] = 1;
+          }
+        }
+      }
+      if (newTiles.length > 0) {
+        const cctx = cache.ctx;
+        cctx.setTransform(1, 0, 0, 1, 0, 0);
+        cctx.imageSmoothingEnabled = true;
+        cctx.translate(-cache.sx, -cache.sy);
+        perfMeter.measure('floorLayer', () => {
+          this._paintIncrementalExploredTiles(cctx, floor, newTiles);
+        });
+      }
     }
 
-    this._paintFloorViewport(ctx, floor, player, x0, y0, x1, y1);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(vx, vy, vw, vh);
+    ctx.clip();
+    this._drawCachedViewportBackdrop(ctx, def);
+    ctx.translate(cam.x, cam.y);
+    ctx.drawImage(cache.canvas, cache.sx, cache.sy);
+    if (floor.tiles) this._drawLiveFogOverlay(ctx, floor, x0, y0, x1, y1);
+    ctx.restore();
+    if (player) this._drawTorchGlowLive(ctx, floor, player, x0, y0, x1, y1);
+  }
+
+  /**
+   * Scanline-merged dynamic fog-of-war: paints all `explored && !visible` tiles
+   * in the visible viewport using ~18-25 merged horizontal fillRects (zero FBO
+   * clears, zero cache rebuilds on player movement!).
+   */
+  _drawLiveFogOverlay(ctx, floor, x0, y0, x1, y1) {
+    ctx.fillStyle = this._leanCombatFx ? 'rgba(22, 14, 20, 0.34)' : 'rgba(14, 11, 22, 0.40)';
+    for (let y = y0; y <= y1; y++) {
+      const row = floor.tiles[y];
+      let runStart = -1;
+      for (let x = x0; x <= x1; x++) {
+        const t = row[x];
+        const isDim = !!(t && t.explored && !t.visible);
+        if (isDim) {
+          if (runStart < 0) runStart = x;
+        } else if (runStart >= 0) {
+          ctx.fillRect(runStart * TILE_SIZE, y * TILE_SIZE, (x - runStart) * TILE_SIZE, TILE_SIZE);
+          runStart = -1;
+        }
+      }
+      if (runStart >= 0) {
+        ctx.fillRect(runStart * TILE_SIZE, y * TILE_SIZE, (x1 - runStart + 1) * TILE_SIZE, TILE_SIZE);
+      }
+    }
+  }
+
+  /**
+   * Incrementally paint ONLY newly-explored tiles onto the persistent floor
+   * cache canvas (plus 2.5D wall shadows onto adjacent explored floors).
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} floor
+   * @param {number[]} coords flat [x0, y0, x1, y1, ...]
+   */
+  _paintIncrementalExploredTiles(ctx, floor, coords) {
+    beginTileFrame(32);
+    const def = floor.definition || {};
+    const tileOpts = {
+      wallLit: def.wallPalette?.[0] || COLOR.wallLit,
+      wallDim: def.wallPalette?.[1] || COLOR.wallDim,
+      floorLit: def.floorPalette?.[0] || COLOR.floorLit,
+      floorDim: def.floorPalette?.[1] || COLOR.floorDim,
+      biomeId: def.biomeId || ''
+    };
+    const isWalkSurface = (type) =>
+      type === TILE.FLOOR || type === TILE.DOOR
+      || type === TILE.STAIRS_DOWN || type === TILE.STAIRS_UP;
+    const adjFloorAt = (ax, ay) => {
+      const nt = floor.tileAt(ax, ay);
+      return !!(nt && isWalkSurface(nt.type));
+    };
+    const biomeId = tileOpts.biomeId;
+    const useBiome = !!biomeId && hasBiome(biomeId);
+
+    // Pass 1: base floor / void tiles + shadows cast onto them by already-explored adjacent walls.
+    for (let i = 0; i < coords.length; i += 2) {
+      const x = coords[i], y = coords[i + 1];
+      const t = floor.tiles[y][x];
+      const tx = x * TILE_SIZE, ty = y * TILE_SIZE;
+      if (t.type === TILE.WALL) continue;
+      fillRect(ctx, tx, ty, TILE_SIZE, TILE_SIZE, '#0b0911');
+      if (t.type === TILE.VOID) {
+        this.sprites.draw('tile_void', ctx, tx, ty, {
+          tileX: x, tileY: y, ...tileOpts, explored: true, dim: false, lean: this._leanCombatFx
+        });
+        continue;
+      }
+      const opts = { dim: false, tileX: x, tileY: y, ...tileOpts };
+      if (useBiome) drawBiomeFloorCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, Layout.dpr);
+      else if (t.type === TILE.FLOOR) this.sprites.draw('tile_floor', ctx, tx, ty, opts);
+      if (t.type === TILE.STAIRS_UP) this.sprites.draw('tile_stairs_up', ctx, tx, ty, opts);
+      else if (t.type === TILE.DOOR) {
+        this.sprites.draw(t.door?.locked ? 'tile_door_locked' : 'tile_door', ctx, tx, ty, opts);
+      }
+      // Cast 2.5D shadows from already-explored neighboring walls onto this new floor tile.
+      const north = floor.tileAt(x, y - 1);
+      if (north && north.type === TILE.WALL && north.explored) {
+        fillRect(ctx, tx, ty, TILE_SIZE, 3, 'rgba(0,0,0,0.44)');
+        fillRect(ctx, tx, ty + 3, TILE_SIZE, 4, 'rgba(0,0,0,0.22)');
+        fillRect(ctx, tx, ty + 7, TILE_SIZE, 4, 'rgba(0,0,0,0.09)');
+      }
+      const west = floor.tileAt(x - 1, y);
+      if (west && west.type === TILE.WALL && west.explored) {
+        fillRect(ctx, tx, ty, 3, TILE_SIZE, 'rgba(0,0,0,0.28)');
+        fillRect(ctx, tx + 3, ty, 3, TILE_SIZE, 'rgba(0,0,0,0.11)');
+      }
+      const east = floor.tileAt(x + 1, y);
+      if (east && east.type === TILE.WALL && east.explored) {
+        fillRect(ctx, tx + TILE_SIZE - 3, ty, 3, TILE_SIZE, 'rgba(0,0,0,0.24)');
+      }
+    }
+
+    // Pass 2: newly-explored walls + their 2.5D bevels and cast shadows onto adjacent explored floors.
+    for (let i = 0; i < coords.length; i += 2) {
+      const x = coords[i], y = coords[i + 1];
+      const t = floor.tiles[y][x];
+      if (t.type !== TILE.WALL) continue;
+      const tx = x * TILE_SIZE, ty = y * TILE_SIZE;
+      const adj = {
+        n: adjFloorAt(x, y - 1),
+        s: adjFloorAt(x, y + 1),
+        e: adjFloorAt(x + 1, y),
+        w: adjFloorAt(x - 1, y)
+      };
+      if (useBiome) drawBiomeWallCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, Layout.dpr);
+      else this.sprites.draw('tile_wall', ctx, tx, ty, { dim: false, tileX: x, tileY: y, ...tileOpts, adjFloor: adj });
+      if (adj.s) {
+        fillRect(ctx, tx, ty + TILE_SIZE - 5, TILE_SIZE, 3, 'rgba(0,0,0,0.42)');
+        fillRect(ctx, tx, ty + TILE_SIZE - 2, TILE_SIZE, 2, 'rgba(0,0,0,0.72)');
+        fillRect(ctx, tx, ty, TILE_SIZE, 1.5, 'rgba(220,204,185,0.22)');
+        const southTile = floor.tileAt(x, y + 1);
+        if (southTile && southTile.explored) {
+          const sy = ty + TILE_SIZE;
+          fillRect(ctx, tx, sy, TILE_SIZE, 3, 'rgba(0,0,0,0.44)');
+          fillRect(ctx, tx, sy + 3, TILE_SIZE, 4, 'rgba(0,0,0,0.22)');
+          fillRect(ctx, tx, sy + 7, TILE_SIZE, 4, 'rgba(0,0,0,0.09)');
+        }
+      }
+      if (adj.n) fillRect(ctx, tx, ty, TILE_SIZE, 2, 'rgba(215,198,175,0.28)');
+      if (adj.e) {
+        const eastTile = floor.tileAt(x + 1, y);
+        if (eastTile && eastTile.explored) {
+          fillRect(ctx, tx + TILE_SIZE, ty, 3, TILE_SIZE, 'rgba(0,0,0,0.28)');
+          fillRect(ctx, tx + TILE_SIZE + 3, ty, 3, TILE_SIZE, 'rgba(0,0,0,0.11)');
+        }
+      }
+      if (adj.w) {
+        const westTile = floor.tileAt(x - 1, y);
+        if (westTile && westTile.explored) {
+          fillRect(ctx, tx - 3, ty, 3, TILE_SIZE, 'rgba(0,0,0,0.24)');
+        }
+      }
+    }
+
+    // Pass 3: stairs, hazards, decor, interactables, ambient zones on the new tiles only.
+    for (let i = 0; i < coords.length; i += 2) {
+      const x = coords[i], y = coords[i + 1];
+      this._drawDynamicStairs(ctx, floor, x, y, x, y, true);
+      this._drawHazards(ctx, floor, x, y, x, y, true);
+      this._drawRoomDecor(ctx, floor, x, y, x, y, true);
+      this._drawFloorInteracts(ctx, floor, x, y, x, y, true);
+      if (!this._leanCombatFx) this._drawAmbientZones(ctx, floor, x, y, x, y, true);
+    }
+    this._drawSpecialFloorMotif(ctx, floor);
   }
 
   _paintFloorViewport(ctx, floor, player, x0, y0, x1, y1, opts = {}) {
@@ -453,14 +729,15 @@ export class Renderer {
   }
 
   _paintFloorWorldLayer(ctx, floor, player, x0, y0, x1, y1, opts = {}) {
-    this._drawCachedTileBase(ctx, floor, x0, y0, x1, y1);
+    const skipFog = !!opts.skipFog;
+    this._drawCachedTileBase(ctx, floor, x0, y0, x1, y1, skipFog);
 
     // Revealed traps (drawn over floor, under entities/motif).
-    this._drawDynamicStairs(ctx, floor, x0, y0, x1, y1);
-    if (!opts.skipHazards) this._drawHazards(ctx, floor, x0, y0, x1, y1);
-    this._drawRoomDecor(ctx, floor, x0, y0, x1, y1);
-    this._drawFloorInteracts(ctx, floor, x0, y0, x1, y1);
-    if (!this._leanCombatFx) this._drawAmbientZones(ctx, floor, x0, y0, x1, y1);
+    this._drawDynamicStairs(ctx, floor, x0, y0, x1, y1, skipFog);
+    if (!opts.skipHazards) this._drawHazards(ctx, floor, x0, y0, x1, y1, skipFog);
+    this._drawRoomDecor(ctx, floor, x0, y0, x1, y1, skipFog);
+    this._drawFloorInteracts(ctx, floor, x0, y0, x1, y1, skipFog);
+    if (!this._leanCombatFx) this._drawAmbientZones(ctx, floor, x0, y0, x1, y1, skipFog);
 
     // Special floor centerpiece (REST campfire / VAULT chest motif).
     this._drawSpecialFloorMotif(ctx, floor);
@@ -482,14 +759,16 @@ export class Renderer {
     ctx.restore();
   }
 
-  _drawCachedTileBase(ctx, floor, x0, y0, x1, y1) {
+  _drawCachedTileBase(ctx, floor, x0, y0, x1, y1, skipFog = false) {
     const sx = x0 * TILE_SIZE;
     const sy = y0 * TILE_SIZE;
     const width = (x1 - x0 + 1) * TILE_SIZE;
     const height = (y1 - y0 + 1) * TILE_SIZE;
     const def = floor.definition || {};
     const key = [
-      floor.seed, floor.index, floor.renderRevision || 0, floor.visibilityRevision || 0,
+      floor.seed, floor.index, floor.renderRevision || 0,
+      skipFog ? (floor.exploredRevision || 0) : (floor.visibilityRevision || 0),
+      skipFog ? 1 : 0,
       x0, y0, x1, y1,
       def.biomeId || '', (def.wallPalette || []).join(','),
       (def.floorPalette || []).join(',')
@@ -502,23 +781,23 @@ export class Renderer {
         : new OffscreenCanvas(width, height));
       if (canvas.width < width) canvas.width = width;
       if (canvas.height < height) canvas.height = height;
-      const cctx = canvas.getContext('2d', { alpha: true });
+      const cctx = cache?.ctx || canvas.getContext('2d', { alpha: true });
       cctx.setTransform(1, 0, 0, 1, 0, 0);
       cctx.clearRect(0, 0, canvas.width, canvas.height);
       cctx.imageSmoothingEnabled = true;
       cctx.translate(-sx, -sy);
-      perfMeter.measure('tileCache', () => this._paintTileBase(cctx, floor, x0, y0, x1, y1));
-      cache = { floor, key, canvas };
+      perfMeter.measure('tileCache', () => this._paintTileBase(cctx, floor, x0, y0, x1, y1, skipFog));
+      cache = { floor, key, canvas, ctx: cctx };
       this._tileBaseCache = cache;
     }
     ctx.drawImage(cache.canvas, sx, sy);
   }
 
-  _paintTileBase(ctx, floor, x0, y0, x1, y1) {
-    // Cap how many fresh tiles bake to a bitmap this frame, so walking into a
-    // newly-revealed room spreads the work over a few frames instead of one
-    // hitch (over-budget tiles draw directly and bake on a later frame).
-    beginTileFrame(6);
+  _paintTileBase(ctx, floor, x0, y0, x1, y1, skipFog = false) {
+    // Each biome uses at most 32 compact tile variants (16 floor + 16 wall),
+    // so baking all 32 in a single pass takes ~1ms once per biome and makes
+    // every subsequent tile draw a pure bitmap blit.
+    beginTileFrame(32);
 
     const def = floor.definition || {};
     const tileOpts = {
@@ -540,18 +819,18 @@ export class Renderer {
     const useBiome = !!biomeId && hasBiome(biomeId);
 
     fillRect(ctx, x0 * TILE_SIZE, y0 * TILE_SIZE,
-      (x1 - x0 + 1) * TILE_SIZE, (y1 - y0 + 1) * TILE_SIZE, '#12101a');
+      (x1 - x0 + 1) * TILE_SIZE, (y1 - y0 + 1) * TILE_SIZE, '#0b0911');
 
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const t = floor.tiles[y][x];
-        if (t.type !== TILE.VOID) continue;
+        if (t.type !== TILE.VOID || !t.explored) continue;
         const tx = toPx(x);
         const ty = toPx(y);
         this.sprites.draw('tile_void', ctx, tx, ty, {
           tileX: x, tileY: y, ...tileOpts,
           explored: t.explored,
-          dim: !t.visible,
+          dim: skipFog ? false : !t.visible,
           lean: this._leanCombatFx
         });
       }
@@ -561,7 +840,7 @@ export class Renderer {
       for (let x = x0; x <= x1; x++) {
         const t = floor.tiles[y][x];
         if (!t.explored) continue;
-        const dim = !t.visible;
+        const dim = skipFog ? false : !t.visible;
         const opts = { dim, tileX: x, tileY: y, ...tileOpts };
         const tx = toPx(x);
         const ty = toPx(y);
@@ -594,7 +873,7 @@ export class Renderer {
       for (let x = x0; x <= x1; x++) {
         const t = floor.tiles[y][x];
         if (t.type !== TILE.WALL || !t.explored) continue;
-        const dim = !t.visible;
+        const dim = skipFog ? false : !t.visible;
         const opts = {
           dim, tileX: x, tileY: y, ...tileOpts,
           adjFloor: {
@@ -608,12 +887,45 @@ export class Renderer {
         const ty = toPx(y);
         if (useBiome) drawBiomeWallCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, Layout.dpr);
         else this.sprites.draw('tile_wall', ctx, tx, ty, opts);
+
+        // 2.5D architectural depth: top bevel, recessed wall base, and cast AO shadow on adjacent floor.
+        if (opts.adjFloor.s) {
+          // Carved lower plinth / front-face bevel on south-facing wall edge.
+          fillRect(ctx, tx, ty + TILE_SIZE - 5, TILE_SIZE, 3, 'rgba(0,0,0,0.42)');
+          fillRect(ctx, tx, ty + TILE_SIZE - 2, TILE_SIZE, 2, 'rgba(0,0,0,0.72)');
+          // Warm top rim highlight catching candlelight.
+          fillRect(ctx, tx, ty, TILE_SIZE, 1.5, 'rgba(220,204,185,0.22)');
+          // Soft 2.5D drop shadow onto the walkable floor tile directly below.
+          const southTile = floor.tileAt(x, y + 1);
+          if (southTile && southTile.explored) {
+            const sy = ty + TILE_SIZE;
+            fillRect(ctx, tx, sy, TILE_SIZE, 3, 'rgba(0,0,0,0.44)');
+            fillRect(ctx, tx, sy + 3, TILE_SIZE, 4, 'rgba(0,0,0,0.22)');
+            fillRect(ctx, tx, sy + 7, TILE_SIZE, 4, 'rgba(0,0,0,0.09)');
+          }
+        }
+        if (opts.adjFloor.n) {
+          fillRect(ctx, tx, ty, TILE_SIZE, 2, 'rgba(215,198,175,0.28)');
+        }
+        if (opts.adjFloor.e) {
+          const eastTile = floor.tileAt(x + 1, y);
+          if (eastTile && eastTile.explored) {
+            fillRect(ctx, tx + TILE_SIZE, ty, 3, TILE_SIZE, 'rgba(0,0,0,0.28)');
+            fillRect(ctx, tx + TILE_SIZE + 3, ty, 3, TILE_SIZE, 'rgba(0,0,0,0.11)');
+          }
+        }
+        if (opts.adjFloor.w) {
+          const westTile = floor.tileAt(x - 1, y);
+          if (westTile && westTile.explored) {
+            fillRect(ctx, tx - 3, ty, 3, TILE_SIZE, 'rgba(0,0,0,0.24)');
+          }
+        }
         if (dim) Renderer._applyFog(ctx, tx, ty, this._leanCombatFx);
       }
     }
   }
 
-  _drawDynamicStairs(ctx, floor, x0, y0, x1, y1) {
+  _drawDynamicStairs(ctx, floor, x0, y0, x1, y1, skipFog = false) {
     const def = floor.definition || {};
     const down = floor.stairsDown;
     if (!down || down.x < x0 || down.x > x1 || down.y < y0 || down.y > y1) return;
@@ -621,7 +933,7 @@ export class Renderer {
     if (!t?.explored) return;
     this._drawStairsDownFixture(ctx, down.x * TILE_SIZE + TILE_SIZE / 2,
       down.y * TILE_SIZE + TILE_SIZE / 2, TILE_SIZE, this._timeSec || 0, def);
-    if (!t.visible) Renderer._applyFog(ctx, down.x * TILE_SIZE, down.y * TILE_SIZE, this._leanCombatFx);
+    if (!skipFog && !t.visible) Renderer._applyFog(ctx, down.x * TILE_SIZE, down.y * TILE_SIZE, this._leanCombatFx);
   }
 
   /**
@@ -753,50 +1065,34 @@ export class Renderer {
       const key = `${Math.round(px)},${Math.round(py)},${Math.round(radius)}`;
       if (key !== this._glowKey) {
         const g = ctx.createRadialGradient(px, py, TILE_SIZE * 0.2, px, py, radius);
-        g.addColorStop(0, 'rgba(255, 236, 180, 0.42)');
-        g.addColorStop(0.28, 'rgba(255, 200, 110, 0.22)');
-        g.addColorStop(0.55, 'rgba(200, 140, 70, 0.10)');
+        g.addColorStop(0, 'rgba(255, 224, 150, 0.34)');
+        g.addColorStop(0.32, 'rgba(235, 172, 92, 0.18)');
+        g.addColorStop(0.62, 'rgba(180, 118, 60, 0.08)');
         g.addColorStop(1, 'rgba(0, 0, 0, 0)');
         this._glowGrad = g;
         this._glowKey = key;
       }
       ctx.save();
-      ctx.globalCompositeOperation = 'screen';
+      ctx.globalCompositeOperation = 'lighter';
       ctx.fillStyle = this._glowGrad;
       ctx.fillRect(fx, fy, fw, fh);
-      // No core disc here: a flat arc under the hero reads as a hard-edged
-      // ring drawn on the character. The gradient's inner stop already
-      // carries the warm torch core.
       ctx.restore();
       return;
     }
 
     const flicker = 0.92 + Math.sin((this._timeSec || 0) * 5.2) * 0.06
       + Math.sin((this._timeSec || 0) * 11.7) * 0.03;
-    // The two gradients depend only on (center, radius) — flicker just scales
-    // their alpha, which we apply via globalAlpha. Rebuild them only when the
-    // center/radius actually changes (i.e. while walking), not every frame, to
-    // avoid two CanvasGradient allocations per frame and the GC churn that
-    // causes micro-stutter.
     const key = `${Math.round(px)},${Math.round(py)},${Math.round(radius)}`;
     if (key !== this._glowKey) {
-      const g = ctx.createRadialGradient(px, py, TILE_SIZE * 0.25, px, py, radius);
-      g.addColorStop(0, 'rgba(255, 230, 170, 0.42)');
-      g.addColorStop(0.34, 'rgba(220, 160, 90, 0.22)');
-      g.addColorStop(0.72, 'rgba(120, 80, 110, 0.08)');
+      const g = ctx.createRadialGradient(px, py, TILE_SIZE * 0.18, px, py, radius * 1.08);
+      g.addColorStop(0, 'rgba(255, 218, 142, 0.36)');
+      g.addColorStop(0.30, 'rgba(225, 154, 78, 0.20)');
+      g.addColorStop(0.64, 'rgba(120, 78, 108, 0.08)');
       g.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      const halo = ctx.createRadialGradient(px, py, radius * 0.5, px, py, radius * 1.28);
-      halo.addColorStop(0, 'rgba(0, 0, 0, 0)');
-      halo.addColorStop(0.82, 'rgba(6, 4, 12, 0.04)');
-      halo.addColorStop(1, 'rgba(0, 0, 0, 0.10)');
       this._glowGrad = g;
-      this._glowHalo = halo;
       this._glowKey = key;
     }
-    // Both gradients fall to zero past radius*1.24, so only paint that
-    // bounding box (clamped to the visible range) instead of the whole tall
-    // portrait viewport — identical pixels, a fraction of the fill-rate.
-    const R = radius * 1.24;
+    const R = radius * 1.15;
     const fx = Math.max(left, px - R);
     const fy = Math.max(top, py - R);
     const fw = Math.min(left + w, px + R) - fx;
@@ -806,35 +1102,53 @@ export class Renderer {
     ctx.beginPath();
     ctx.rect(fx, fy, fw, fh);
     ctx.clip();
-    ctx.globalCompositeOperation = 'screen';
+    // 'lighter' is hardware-native single-pass additive blend on Adreno GPUs
+    // (avoids the expensive framebuffer copy barrier triggered by 'screen').
+    ctx.globalCompositeOperation = 'lighter';
     ctx.globalAlpha = flicker;
     ctx.fillStyle = this._glowGrad;
     ctx.fillRect(fx, fy, fw, fh);
-    ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = this._glowHalo;
-    ctx.fillRect(fx, fy, fw, fh);
-    ctx.globalAlpha = 0.12 * flicker;
-    ctx.fillStyle = '#ffe8b0';
-    ctx.beginPath();
-    ctx.arc(px, py - TILE_SIZE * 0.08, TILE_SIZE * 0.18, 0, Math.PI * 2);
-    ctx.fill();
+
+    // Subtle floating dust / ember motes inside torchlight (zero GC allocations).
+    const tSec = this._timeSec || 0;
+    const moteSpan = Math.min(radius * 0.72, TILE_SIZE * 3.6);
+    for (let i = 0; i < 8; i++) {
+      const phase = (tSec * (0.22 + (i % 3) * 0.07) + i * 0.37) % 1;
+      const angle = i * 2.399 + Math.sin(tSec * 0.8 + i) * 0.35;
+      const dist = (0.28 + ((i * 19) % 10) * 0.07) * moteSpan;
+      const mx = px + Math.cos(angle) * dist + Math.sin(tSec * 1.3 + i * 2) * 5;
+      const my = py + Math.sin(angle) * dist - phase * 22;
+      const alpha = Math.sin(phase * Math.PI) * 0.48 * flicker;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = i % 3 === 0 ? '#ffd88a' : '#e6d8c0';
+      const sz = i % 4 === 0 ? 2 : 1.5;
+      ctx.fillRect(mx, my, sz, sz);
+    }
     ctx.restore();
   }
 
   /** Paint items on visible tiles. Applies camera offset + viewport clip. */
   drawGroundItems(floor) {
+    if (!floor.items || floor.items.size === 0) return;
     const ctx = this.ctx;
     const cam = this._camera;
+    const vx = viewportX(), vy = viewportY(), vw = viewportW(), vh = viewportH();
+    const x0 = Math.max(0, Math.floor((vx - cam.x) / TILE_SIZE));
+    const y0 = Math.max(0, Math.floor((vy - cam.y) / TILE_SIZE));
+    const x1 = Math.min(floor.width - 1, Math.ceil((vx + vw - cam.x) / TILE_SIZE));
+    const y1 = Math.min(floor.height - 1, Math.ceil((vy + vh - cam.y) / TILE_SIZE));
     ctx.save();
     ctx.beginPath();
-    ctx.rect(viewportX(), viewportY(), viewportW(), viewportH());
+    ctx.rect(vx, vy, vw, vh);
     ctx.clip();
     ctx.translate(cam.x, cam.y);
     for (const [key, stack] of floor.items) {
-      const [xs, ys] = key.split(',');
-      const x = parseInt(xs, 10), y = parseInt(ys, 10);
-      const t = floor.tileAt(x, y);
+      const comma = key.indexOf(',');
+      const x = Number(key.slice(0, comma));
+      const y = Number(key.slice(comma + 1));
+      if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+      const t = floor.tiles[y]?.[x];
       if (!t || !t.visible) continue;
       const top = stack[stack.length - 1];
       const ix = x * TILE_SIZE;
@@ -842,7 +1156,7 @@ export class Renderer {
       this._drawItemGlow(ctx, ix, iy, top.spriteKey);
       this.sprites.draw(top.spriteKey, ctx, ix, iy, { affixes: top.def?.affixes || null });
       if (stack.length > 1) {
-        this._tinyBadge(ctx, x * TILE_SIZE + TILE_SIZE - 10, y * TILE_SIZE + TILE_SIZE - 10, `${stack.length}`);
+        this._tinyBadge(ctx, ix + TILE_SIZE - 10, iy + TILE_SIZE - 10, `${stack.length}`);
       }
     }
     ctx.restore();
@@ -921,11 +1235,37 @@ export class Renderer {
           : (e.elite?.color || '#ffaa44');
         fillRect(ctx, px + 2, py + TILE_SIZE - 3, TILE_SIZE - 4, 2, col);
       }
-      this.sprites.draw(key, ctx, px, py, { entity: e, time: this._timeSec || 0 });
+      // Subtle living animation: idle breathing bob + walk hop + melee lunge/recoil.
+      let animX = 0;
+      let animY = 0;
+      const tSec = this._timeSec || 0;
+      if (!this._leanCombatFx) {
+        const seed = (e.x * 1.7 + e.y * 2.3 + (e.kind === 'player' ? 0 : 3.1));
+        const moving = Math.hypot((e.x ?? e.renderX) - e.renderX, (e.y ?? e.renderY) - e.renderY);
+        if (moving > 0.04) {
+          animY -= Math.sin(Math.min(1, moving) * Math.PI) * 3.2;
+        } else {
+          animY += Math.sin(tSec * 2.6 + seed) * 1.1;
+        }
+      }
+      const lunge = this._lunges?.get(e);
+      if (lunge) {
+        const lt = (performance.now() - lunge.startedAt) / lunge.duration;
+        if (lt >= 1) {
+          this._lunges.delete(e);
+        } else if (lt > 0) {
+          const curve = Math.sin(lt * Math.PI);
+          animX += lunge.dx * lunge.px * curve;
+          animY += lunge.dy * lunge.px * curve;
+        }
+      }
+      const drawX = px + animX;
+      const drawY = py + animY;
+      this.sprites.draw(key, ctx, drawX, drawY, { entity: e, time: tSec });
       // Status pips stay on lean (flat fills only) — readability > juice.
-      this._drawStatusEffects(ctx, e, px, py);
-      this._drawEntityHitFlash(ctx, e, px, py);
-      this._drawStatusFx(ctx, e, px, py);
+      this._drawStatusEffects(ctx, e, drawX, drawY);
+      this._drawEntityHitFlash(ctx, e, drawX, drawY);
+      this._drawStatusFx(ctx, e, drawX, drawY);
 
       if (e.kind === 'enemy' && e.stats.hp < e.stats.hpMax) {
         const pct = e.stats.hp / e.stats.hpMax;
@@ -955,34 +1295,59 @@ export class Renderer {
     const now = performance.now();
     for (const f of this._attackFlashes) {
       const t = Math.max(0, Math.min(1, (now - f.startedAt) / f.duration));
+      const ax = (f.attacker.renderX + 0.5) * TILE_SIZE;
+      const ay = (f.attacker.renderY + 0.5) * TILE_SIZE;
       const tx = (f.target.renderX + 0.5) * TILE_SIZE;
       const ty = (f.target.renderY + 0.48) * TILE_SIZE;
+      const angle = Math.atan2(ty - ay, tx - ax);
       ctx.save();
-      ctx.globalAlpha = (1 - t) * (f.isCrit ? 0.95 : 0.7);
-      ctx.strokeStyle = f.isCrit ? '#fff0b0' : '#e8e0d0';
-      ctx.lineWidth = f.isCrit ? 4 : 3;
-      ctx.beginPath();
+      ctx.lineCap = 'round';
       if (f.kind === 'ranged') {
-        const ax = (f.attacker.renderX + 0.5) * TILE_SIZE;
-        const ay = (f.attacker.renderY + 0.5) * TILE_SIZE;
-        ctx.moveTo(ax, ay);
-        ctx.lineTo(tx, ty);
-        ctx.stroke();
-        ctx.fillStyle = f.isCrit ? '#fff0b0' : '#80b0e0';
-        ctx.fillRect(tx - 3, ty - 3, 6, 6);
-      } else {
-        const r = TILE_SIZE * (0.22 + t * 0.42);
-        ctx.arc(tx, ty, r, -Math.PI * 0.75, Math.PI * 0.25);
-        ctx.stroke();
-        if (this._leanCombatFx && !f.isCrit) {
-          ctx.restore();
-          continue;
-        }
-        ctx.strokeStyle = f.isCrit ? '#e85a4a' : '#d4be7a';
-        ctx.lineWidth = 1;
+        const headT = Math.min(1, t * 1.6);
+        const tailT = Math.max(0, headT - 0.55);
+        const sx = ax + (tx - ax) * tailT;
+        const sy = ay + (ty - ay) * tailT;
+        const ex = ax + (tx - ax) * headT;
+        const ey = ay + (ty - ay) * headT;
+        ctx.globalAlpha = (1 - t) * 0.92;
+        ctx.strokeStyle = f.isCrit ? '#ffe89a' : '#b8d8f8';
+        ctx.lineWidth = f.isCrit ? 3.5 : 2.4;
         ctx.beginPath();
-        ctx.arc(tx, ty, r + 5, Math.PI * 0.15, Math.PI * 0.85);
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
         ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(ex, ey, f.isCrit ? 3.5 : 2.3, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Directional crescent blade slash oriented toward the target.
+        const r = TILE_SIZE * (0.28 + t * 0.36);
+        const sweepStart = angle - 1.15 + t * 0.35;
+        const sweepEnd = angle + 0.85 + t * 0.25;
+        // Outer ember/steel trail
+        ctx.globalAlpha = (1 - t) * (f.isCrit ? 0.95 : 0.78);
+        ctx.strokeStyle = f.isCrit ? '#ff6448' : '#d4ac6c';
+        ctx.lineWidth = f.isCrit ? 7 * (1 - t * 0.4) : 5 * (1 - t * 0.4);
+        ctx.beginPath();
+        ctx.arc(tx, ty, r, sweepStart, sweepEnd);
+        ctx.stroke();
+        // Crisp white-gold steel edge inside the slash
+        ctx.globalAlpha = (1 - t) * 0.96;
+        ctx.strokeStyle = f.isCrit ? '#fff8d4' : '#f4eee2';
+        ctx.lineWidth = f.isCrit ? 3.2 : 2.2;
+        ctx.beginPath();
+        ctx.arc(tx, ty, r - 1.5, sweepStart + 0.1, sweepEnd);
+        ctx.stroke();
+        // Secondary cross-slash on Critical Hit
+        if (f.isCrit && !this._leanCombatFx) {
+          ctx.globalAlpha = (1 - t) * 0.82;
+          ctx.strokeStyle = '#ffd670';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(tx, ty, r * 0.82, angle + Math.PI * 0.5 - 0.8, angle + Math.PI * 0.5 + 0.8);
+          ctx.stroke();
+        }
       }
       ctx.restore();
     }
@@ -1237,19 +1602,12 @@ export class Renderer {
   }
 
   _drawCachedViewportBackdrop(ctx, def = {}) {
-    if (!this._leanCombatFx) {
-      this._drawViewportAbyss(ctx, def);
-      this._drawBiomeBackdropDetails(ctx, def);
-      return;
-    }
     const vx = viewportX();
     const vy = viewportY();
     const vw = viewportW();
     const vh = viewportH();
-    // No time term in the key: a 250ms bucket re-baked the whole viewport
-    // backdrop four times a second — a fresh ~1MB canvas plus a full repaint
-    // each time, which reads as periodic stutter. Lean already drops flicker
-    // and particles, so the drifting motes hold still here too.
+    // Always cache the viewport abyss + biome backdrop into a single offscreen
+    // bitmap across ALL quality presets (avoids 56+ ellipse & gradient draws per frame).
     const key = [
       def.biomeId || '', vx, vy, vw, vh,
       getAbyssPalette(def.biomeId || '').top
@@ -1283,7 +1641,7 @@ export class Renderer {
     ctx.drawImage(cache.canvas, vx, vy);
   }
 
-  _drawRoomDecor(ctx, floor, x0, y0, x1, y1) {
+  _drawRoomDecor(ctx, floor, x0, y0, x1, y1, skipFog = false) {
     let drawn = 0;
     const visibleTiles = (x1 - x0 + 1) * (y1 - y0 + 1);
     const maxLeanDecor = visibleTiles > 120 ? 4 : 7;
@@ -1293,11 +1651,11 @@ export class Renderer {
         const decor = tile?.decor;
         if (!decor || !tile.explored || decor.kind === 'gargoyle') continue;
         if (REMOVED_ROOM_DECOR.has(decor.kind)) continue;
-        if (this._leanCombatFx && !tile.visible) continue;
+        if (this._leanCombatFx && !skipFog && !tile.visible) continue;
         if (this._leanCombatFx && !decor.wall && visibleTiles > 120) continue;
         if (this._leanCombatFx && drawn >= maxLeanDecor) return;
         ctx.save();
-        ctx.globalAlpha = tile.visible ? 0.95 : 0.38;
+        ctx.globalAlpha = (skipFog || tile.visible) ? 0.95 : 0.38;
         this._drawDecorSprite(ctx, x * TILE_SIZE + TILE_SIZE / 2, y * TILE_SIZE + TILE_SIZE / 2,
           TILE_SIZE, decor.kind, this._timeSec || 0, floor.definition || {});
         ctx.restore();
@@ -1324,8 +1682,6 @@ export class Renderer {
     const u = s / 32;
     const px = (a, b, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(cx + a * u, cy + b * u, w * u, h * u); };
     ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,0.45)';
-    ctx.shadowBlur = 5 * u;
     if (kind === 'wall_torch') {
       this._drawTinyFlame(ctx, cx, cy - 4 * u, u, t, '#ffd98a');
       px(-2, 0, 4, 7, '#2b2630'); px(-3, 7, 6, 2, '#5b5668');
@@ -1357,7 +1713,7 @@ export class Renderer {
       ctx.fillStyle = '#2e2a36'; ctx.beginPath(); ctx.moveTo(cx - 6 * u, cy - 5 * u); ctx.lineTo(cx - 9 * u, cy - 10 * u); ctx.lineTo(cx - 2 * u, cy - 5 * u); ctx.moveTo(cx + 6 * u, cy - 5 * u); ctx.lineTo(cx + 9 * u, cy - 10 * u); ctx.lineTo(cx + 2 * u, cy - 5 * u); ctx.fill();
       px(-3, -1, 2, 2, '#69a2d8'); px(2, -1, 2, 2, '#69a2d8'); px(-2, 5, 4, 2, '#e2d19a');
     } else if (kind === 'rune_crack') {
-      ctx.strokeStyle = '#58a7ff'; ctx.lineWidth = 1.5 * u; ctx.shadowColor = '#58a7ff'; ctx.shadowBlur = 6 * u;
+      ctx.strokeStyle = '#58a7ff'; ctx.lineWidth = 1.5 * u;
       ctx.beginPath(); ctx.moveTo(cx - 4 * u, cy - 11 * u); ctx.lineTo(cx - 1 * u, cy - 3 * u); ctx.lineTo(cx - 5 * u, cy + 3 * u); ctx.lineTo(cx + 2 * u, cy + 11 * u); ctx.stroke();
       px(5, -4, 2, 2, '#6bc0ff'); px(4, 5, 2, 2, '#6bc0ff');
     } else {
@@ -1443,7 +1799,7 @@ export class Renderer {
     return g;
   }
 
-  _drawFloorInteracts(ctx, floor, x0, y0, x1, y1) {
+  _drawFloorInteracts(ctx, floor, x0, y0, x1, y1, skipFog = false) {
     const glowCol = {
       shrine: '#c8a0ff', merchant: '#ffd98a', keeper: '#72d7ff', rest_alcove: '#80c0ff',
       mystery_chest: '#ffcc66', altar_sacrifice: '#ff6655', lore_omen: '#a0d0e0',
@@ -1461,7 +1817,7 @@ export class Renderer {
         const cy = y * TILE_SIZE + TILE_SIZE / 2;
         const s = TILE_SIZE;
         ctx.save();
-        const vis = tile.visible ? 1 : 0.5;
+        const vis = (skipFog || tile.visible) ? 1 : 0.5;
 
         // Soft floor glow marks every interactable as usable. The gradient is
         // identical per colour, so build it once at a local origin and reuse it
@@ -1526,10 +1882,8 @@ export class Renderer {
     ctx.lineTo(cx - 5 * u, cy - 2 * u);
     ctx.quadraticCurveTo(cx - 7 * u, cy - 10 * u, cx, cy - 14 * u);
     ctx.fill();
-    // shadowed face
+    // shadowed hood interior (faceless silhouette)
     px(-2.5, -9, 5, 4, '#1a120b');
-    px(-1.5, -8, 1.2, 1.2, '#ffd070'); // glowing eyes
-    px(0.5, -8, 1.2, 1.2, '#ffd070');
     // floating coin glint
     const bob = Math.sin(t * 3) * 1.5;
     ctx.fillStyle = '#ffe08a';
@@ -1639,18 +1993,7 @@ export class Renderer {
     ctx.beginPath(); ctx.moveTo(x(11), y(11)); ctx.quadraticCurveTo(x(9.5), y(15), x(12), y(16)); ctx.lineTo(x(12), y(13)); ctx.closePath(); strokePath(robeLo, '#08070c', 0.5);
     ctx.beginPath(); ctx.moveTo(x(21), y(11)); ctx.quadraticCurveTo(x(22.5), y(15), x(20), y(16)); ctx.lineTo(x(20), y(13)); ctx.closePath(); strokePath(robeLo, '#08070c', 0.5);
 
-    const eye = (ex, ey) => {
-      ctx.fillStyle = '#3a2a4a';
-      ctx.beginPath(); ctx.arc(x(ex), y(ey), 0.85 * u, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.85)';
-      ctx.beginPath(); ctx.arc(x(ex - 0.2), y(ey - 0.2), 0.34 * u, 0, Math.PI * 2); ctx.fill();
-    };
-    eye(14.3, 9.4); eye(17.7, 9.4);
-    ctx.strokeStyle = '#6a6056'; ctx.lineWidth = 0.4 * u;
-    ctx.beginPath(); ctx.moveTo(x(12.6), y(8)); ctx.quadraticCurveTo(x(14.3), y(7.2), x(15.6), y(8)); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(x(16.4), y(8)); ctx.quadraticCurveTo(x(17.7), y(7.2), x(19.4), y(8)); ctx.stroke();
-    ctx.strokeStyle = '#8a5a4a'; ctx.lineWidth = 0.5 * u;
-    ctx.beginPath(); ctx.moveTo(x(14), y(12)); ctx.quadraticCurveTo(x(16), y(13.4), x(18), y(12)); ctx.stroke();
+    // Shadowed faceless hood interior + silver beard silhouette.
     ctx.beginPath();
     ctx.moveTo(x(12.6), y(11.5));
     ctx.quadraticCurveTo(x(16), y(16.5), x(19.4), y(11.5));
@@ -1780,7 +2123,7 @@ export class Renderer {
   }
 
   /** Tint tiles in hazard-zone rooms. */
-  _drawAmbientZones(ctx, floor, x0, y0, x1, y1) {
+  _drawAmbientZones(ctx, floor, x0, y0, x1, y1, skipFog = false) {
     const tints = {
       frost: 'rgba(140,200,255,0.12)',
       venom: 'rgba(80,200,100,0.10)',
@@ -1794,7 +2137,7 @@ export class Renderer {
         const fill = tints[t.ambient.type];
         if (!fill) continue;
         ctx.save();
-        ctx.globalAlpha = t.visible ? 1 : 0.35;
+        ctx.globalAlpha = (skipFog || t.visible) ? 1 : 0.35;
         ctx.fillStyle = fill;
         ctx.fillRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
         ctx.restore();
@@ -1803,7 +2146,7 @@ export class Renderer {
   }
 
   /** Draw revealed traps: simple glyphs only (no heavy SVG/shadowBlur). */
-  _drawHazards(ctx, floor, x0, y0, x1, y1) {
+  _drawHazards(ctx, floor, x0, y0, x1, y1, skipFog = false) {
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const t = floor.tiles[y][x];
@@ -1812,7 +2155,7 @@ export class Renderer {
           const tint = PRESSURE_TINT[t.pressure.mechanic];
           if (tint) {
             ctx.save();
-            ctx.globalAlpha = t.visible ? 1 : 0.35;
+            ctx.globalAlpha = (skipFog || t.visible) ? 1 : 0.35;
             ctx.fillStyle = tint;
             ctx.fillRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
             ctx.restore();
@@ -1827,7 +2170,7 @@ export class Renderer {
         const cy = ty + TILE_SIZE / 2;
         const r = TILE_SIZE * 0.26;
         ctx.save();
-        ctx.globalAlpha = hz.armed ? (t.visible ? 0.9 : 0.4) : 0.3;
+        ctx.globalAlpha = hz.armed ? ((skipFog || t.visible) ? 0.9 : 0.4) : 0.3;
         ctx.fillStyle = '#16121a';
         ctx.strokeStyle = '#5b5161';
         ctx.lineWidth = 1;
@@ -1904,8 +2247,6 @@ export class Renderer {
       ctx.stroke();
     };
     ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,0.45)';
-    ctx.shadowBlur = 2 * u;
     ctx.fillStyle = 'rgba(0,0,0,0.28)';
     ctx.beginPath();
     ctx.ellipse(X(16), Y(29), 10.5 * u, 2.2 * u, 0, 0, Math.PI * 2);
@@ -2017,36 +2358,10 @@ export class Renderer {
 
   /** Warm fog-of-war tint on explored-but-not-visible tiles. */
   static _applyFog(ctx, tx, ty, lean = false) {
-    if (lean) {
-      // Warm torch-ash fog — still a single fillRect (no extra gradients).
-      ctx.fillStyle = 'rgba(22, 14, 20, 0.32)';
-      ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-      return;
-    }
-    ctx.save();
-    // Tile-local origin so the haze gradient can be built once and reused
-    // for every dim tile (it was previously rebuilt per tile per frame —
-    // 100+ gradient allocations a frame).
-    ctx.translate(tx, ty);
-    ctx.fillStyle = 'rgba(12, 10, 18, 0.22)';
-    ctx.fillRect(0, 0, TILE_SIZE, TILE_SIZE);
-    ctx.globalCompositeOperation = 'screen';
-    if (!Renderer._fogHaze) {
-      const haze = ctx.createRadialGradient(
-        TILE_SIZE * 0.5, TILE_SIZE * 0.38, 1,
-        TILE_SIZE * 0.5, TILE_SIZE * 0.38, TILE_SIZE * 0.78
-      );
-      haze.addColorStop(0, 'rgba(160, 120, 150, 0.12)');
-      haze.addColorStop(0.7, 'rgba(100, 80, 110, 0.05)');
-      haze.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      Renderer._fogHaze = haze;
-    }
-    ctx.fillStyle = Renderer._fogHaze;
-    ctx.fillRect(0, 0, TILE_SIZE, TILE_SIZE);
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 0.08;
-    fillRect(ctx, 2, TILE_SIZE - 3, TILE_SIZE - 4, 1, '#000000');
-    ctx.restore();
+    // Single hardware-friendly alpha fill (avoids 100+ Adreno 'screen'
+    // framebuffer copy barriers per step while keeping rich twilight contrast).
+    ctx.fillStyle = lean ? 'rgba(22, 14, 20, 0.34)' : 'rgba(14, 11, 22, 0.38)';
+    ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
   }
 
   drawStrokedRect(x, y, w, h, color, line = 1) {

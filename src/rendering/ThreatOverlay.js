@@ -40,6 +40,10 @@ export function drawTelegraphs(ctx, floor, player, camera, opts = {}) {
     if (!tile || !tile.visible) continue;
     const intent = e.intent || inferThreatIntent(e, player);
     if (!intent) continue;
+    if (intent.type === 'attack') {
+      // Highlight incoming melee danger subtly on the player's tile.
+      _drawThreatTile(ctx, player.x, player.y, threatColor('attack', opts), opts.highContrast ? 0.22 : 0.13);
+    }
     if (intent.type === 'ranged') {
       _drawThreatLine(
         ctx,
@@ -50,10 +54,10 @@ export function drawTelegraphs(ctx, floor, player, camera, opts = {}) {
         opts
       );
     }
-    // Boss slam telegraph tiles (lean-safe flat fills).
+    // Boss slam telegraph tiles (clear corner-bracketed hazard zone).
     if (intent.meta?.slam && Array.isArray(intent.meta.tiles)) {
       for (const tile of intent.meta.tiles) {
-        _drawThreatTile(ctx, tile.x, tile.y, threatColor('wait', opts), opts.highContrast ? 0.28 : 0.2);
+        _drawThreatTile(ctx, tile.x, tile.y, threatColor('wait', opts), opts.highContrast ? 0.32 : 0.22, true);
       }
     }
   }
@@ -68,12 +72,16 @@ export function _inferThreatIntent(enemy, player) {
   return null;
 }
 
-export function _drawThreatTile(ctx, tx, ty, color, alpha) {
+export function _drawThreatTile(ctx, tx, ty, color, alpha, bracketed = false) {
   const x = tx * TILE_SIZE;
   const y = ty * TILE_SIZE;
   ctx.save();
   ctx.globalAlpha = alpha;
-  fillRect(ctx, x + 8, y + 8, TILE_SIZE - 16, TILE_SIZE - 16, color);
+  fillRect(ctx, x + 4, y + 4, TILE_SIZE - 8, TILE_SIZE - 8, color);
+  ctx.globalAlpha = Math.min(0.85, alpha * 2.4);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = bracketed ? 2 : 1.25;
+  ctx.strokeRect(x + 4.5, y + 4.5, TILE_SIZE - 9, TILE_SIZE - 9);
   ctx.restore();
 }
 

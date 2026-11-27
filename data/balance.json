@@ -110,8 +110,8 @@
       "appId": "ca-app-pub-6279186647593327~2428101171",
       "publisherId": "pub-6279186647593327",
       "bannerHeightDp": 50,
-      "interstitialEveryNFloors": 3,
-      "interstitialMinFloorIndex": 3,
+      "interstitialEveryNFloors": 4,
+      "interstitialMinFloorIndex": 5,
       "eligibleScenes": [
         "title",
         "gameover",

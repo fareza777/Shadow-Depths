@@ -171,8 +171,20 @@ export class SaveManager {
    */
   _writeSigned(key, value) {
     if (!this.available || value == null) return;
-    const signed = { ...value, [SIG_FIELD]: signPayload(value) };
-    this._writeJson(key, signed);
+    const clean = { ...value };
+    delete clean[SIG_FIELD];
+    const cleanJson = JSON.stringify(clean);
+    const sig = fnv1a(SIG_SALT + cleanJson);
+    // Avoid a second full JSON.stringify by injecting __sig cleanly into the
+    // serialized object (identical parse output to { ...value, __sig: sig }).
+    if (cleanJson.startsWith('{') && cleanJson.endsWith('}')) {
+      const sep = cleanJson.length > 2 ? ',' : '';
+      const raw = `${cleanJson.slice(0, -1)}${sep}"${SIG_FIELD}":${JSON.stringify(sig)}}`;
+      try { localStorage.setItem(key, raw); }
+      catch (err) { console.warn(LOG.SAVE, `write failed for "${key}":`, err); }
+      return;
+    }
+    this._writeJson(key, { ...clean, [SIG_FIELD]: sig });
   }
 
   /**

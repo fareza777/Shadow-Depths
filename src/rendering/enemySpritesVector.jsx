@@ -79,17 +79,9 @@ function h(tag, props, ...children) {
 
 const _ink = '#08070c';
 
-// ── primitives ────────────────────────────────────────────────────────
-const Eye = (cx, cy, r, col, k) =>
-  <circle key={k} cx={cx} cy={cy} r={r} fill={col}
-    style={{ filter:`drop-shadow(0 0 ${r*1.6}px ${col})` }}/>;
-
-const Pupil = (cx, cy, r, col, k) => (
-  <g key={k}>
-    <circle cx={cx} cy={cy} r={r} fill={col} style={{filter:`drop-shadow(0 0 ${r*1.6}px ${col})`}}/>
-    <circle cx={cx} cy={cy} r={r*0.45} fill="#fff" opacity="0.85"/>
-  </g>
-);
+// ── primitives (strictly faceless dark-fantasy silhouette — no cartoon eyes) ──
+const Eye = () => null;
+const Pupil = () => null;
 
 const Glow = (id, color, dev=1.4) =>
   <filter id={id} x="-80%" y="-80%" width="260%" height="260%">
@@ -127,27 +119,21 @@ const ARCH = {
       <ellipse cx="23.4" cy="14.5" rx="3.4" ry="2.7" fill={p.metal||p.light} {...outline()}/>
       <ellipse cx="8.6" cy="13.8" rx="2" ry="1.2" fill="#fff" opacity="0.22"/>
     </>}
-    {/* head */}
+    {/* head — faceless dark-fantasy iron/bone helm or shadowed cowl */}
     {o.skull ? (<>
-      <ellipse cx="16" cy="8.6" rx="5.2" ry="5.6" fill={p.light} {...outline()}/>
-      <ellipse cx="14" cy="7.4" rx="1.6" ry="1.2" fill="#fff" opacity="0.25"/>
-      <rect x="12.8" y="12.6" width="6.4" height="3.4" fill={p.light} {...outline(_ink,0.5)}/>
-      {[13.3,15.3,17.3].map((x,i)=><rect key={i} x={x} y="12.8" width="1.3" height="3" fill={_ink}/>)}
-      <ellipse cx="13.7" cy="8.2" rx="1.8" ry="2" fill={_ink}/>
-      <ellipse cx="18.3" cy="8.2" rx="1.8" ry="2" fill={_ink}/>
-      {Pupil(13.7,8.4,0.85,p.eye,'a')}{Pupil(18.3,8.4,0.85,p.eye,'b')}
-      <path d="M15.4 10.4 L16 12 L16.6 10.4 Z" fill={_ink}/>
+      <path d="M11 6 Q16 2.2 21 6 L20.2 13.4 Q16 14.8 11.8 13.4 Z" fill={p.light} {...outline()}/>
+      <path d="M12.2 5.4 Q16 3.4 19.8 5.4" stroke="#fff" strokeWidth="0.5" opacity="0.3" fill="none"/>
+      <rect x="11.6" y="7.8" width="8.8" height="1.8" fill={_ink}/>
+      <rect x="15.3" y="4.6" width="1.4" height="9.2" fill={p.dark}/>
     </>) : (<>
       {o.helm
         ? <><path d="M10.6 5 Q16 1.6 21.4 5 L21.4 12 L10.6 12 Z" fill={p.metal||p.light} {...outline()}/>
             <rect x="10.6" y="7.6" width="10.8" height="2.4" fill={_ink}/>
             <rect x="15.4" y="5" width="1.2" height="7" fill={_ink} opacity="0.6"/>
-            <path d="M11 5.4 Q16 2.4 21 5.4" stroke="#fff" strokeWidth="0.5" opacity="0.3" fill="none"/></>
-        : <><ellipse cx="16" cy="8.8" rx="5.4" ry="5.8" fill={p.light} {...outline()}/>
-            <ellipse cx="13.8" cy="7" rx="1.6" ry="1.2" fill="#fff" opacity="0.2"/></>}
-      {Pupil(13.7, o.helm?8.9:9, 1.05, p.eye,'a')}
-      {Pupil(18.3, o.helm?8.9:9, 1.05, p.eye,'b')}
-      {!o.helm && <path d="M13.6 11.6 Q16 13 18.4 11.6" stroke={p.dark} strokeWidth="0.6" fill="none"/>}
+            <path d="M11 5.4 Q16 2.4 21 5.4" stroke="#fff" strokeWidth="0.5" opacity="0.35" fill="none"/></>
+        : <><path d="M10.4 6 Q16 1.6 21.6 6 Q22.2 10.6 20 13.2 L12 13.2 Q9.8 10.6 10.4 6 Z" fill={p.dark} {...outline()}/>
+            <path d="M12.2 8.2 Q16 6.2 19.8 8.2 L19 12.6 L13 12.6 Z" fill={_ink}/>
+            <path d="M11.6 5.6 Q16 3 20.4 5.6" stroke={p.light} strokeWidth="0.5" opacity="0.32" fill="none"/></>}
     </>)}
     {o.ears && <>
       <path d="M10.8 8 L6.4 4.6 L10 10 Z" fill={p.light} {...outline()}/>
@@ -241,7 +227,8 @@ const ARCH = {
     <rect x="23.8" y="20.5" width="6" height="5.5" fill={p.light} opacity="0.5" {...outline(_ink,0.5)}/>
     <rect x="11.5" y="4.5" width="9" height="7.5" fill={p.mid} {...outline()}/>
     <rect x="11.5" y="4.5" width="9" height="1.6" fill={p.light} opacity="0.4"/>
-    {Pupil(13.8, 8.2, 1.1, p.eye,'a')}{Pupil(18.2, 8.2, 1.1, p.eye,'b')}
+    <rect x="12.6" y="7.8" width="6.8" height="1.4" fill={_ink}/>
+    <rect x="13.4" y="8.1" width="5.2" height="0.8" fill={p.accent} opacity="0.85"/>
     {o.crown && [12.5,15.5,18.5].map((x,i)=>(
       <path key={i} d={`M${x} 4.5 L${x+1.5} 0.5 L${x+3} 4.5 Z`} fill={p.accent} {...outline()}/>
     ))}
@@ -335,14 +322,9 @@ const ARCH = {
       <path key={i} d={`M13.5 ${y} Q16 ${y+1.6} 18.5 ${y}`} stroke={p.dark} strokeWidth="0.5" fill="none" opacity="0.6"/>
     ))}
     <ellipse cx="16" cy="8.5" rx="3.1" ry="3.7" fill={p.light} {...outline()}/>
-    {o.blindfold
-      ? <rect x="12.8" y="7.6" width="6.4" height="2.1" fill={p.accent} opacity="0.85" {...outline(_ink,0.4)}/>
-      : <>{Pupil(14.6,8.5,0.9,p.eye,'a')}{Pupil(17.4,8.5,0.9,p.eye,'b')}</>}
+    <rect x="12.8" y="7.6" width="6.4" height="2.1" fill={p.accent} opacity="0.9" {...outline(_ink,0.4)}/>
     {o.halo && <circle cx="16" cy="5.5" r="4.8" fill="none" stroke={p.accent} strokeWidth="0.9"
       style={{filter:`drop-shadow(0 0 5px ${p.accent})`}}/>}
-    {o.manyEyes && [[7,8],[25,8],[6,18],[26,18],[9,24],[23,24]].map(([x,y],i)=>(
-      <React.Fragment key={i}>{Pupil(x,y,0.75,p.eye,'e'+i)}</React.Fragment>
-    ))}
     <ellipse cx="16" cy="16" rx="15" ry="15" fill={p.accent} opacity="0.05" filter={`url(#${gid}-g)`}/>
   </>),
 
@@ -377,12 +359,10 @@ const ARCH = {
     <ellipse cx="13.8" cy="16.8" rx="2.4" ry="2.8" fill={p.light} opacity="0.3"/>
     <rect x="12.8" y="24" width="2.2" height="5.2" fill={p.dark} {...outline()}/>
     <rect x="17" y="24" width="2.2" height="5.2" fill={p.dark} {...outline()}/>
-    <ellipse cx="16" cy="9.8" rx="4.6" ry="4.2" fill={p.mid} {...outline()}/>
+    <ellipse cx="16" cy="9.8" rx="4.6" ry="4.2" fill={p.dark} {...outline()}/>
     <path d="M11.8 7.8 Q9.5 2.5 13.4 6.8 Z" fill={p.accent} {...outline()}/>
     <path d="M20.2 7.8 Q22.5 2.5 18.6 6.8 Z" fill={p.accent} {...outline()}/>
-    <path d="M13 11.4 Q16 14.2 19 11.4" stroke={_ink} strokeWidth="0.9" fill="none"/>
-    {[14,15.3,16.6,17.9].map((x,i)=><path key={i} d={`M${x} 12 L${x+0.4} 13 L${x+0.8} 12 Z`} fill="#fff" opacity="0.6"/>)}
-    {Pupil(14.2, 9.3, 1.1, p.eye,'a')}{Pupil(17.8, 9.3, 1.1, p.eye,'b')}
+    <path d="M12.6 8.4 Q16 6.8 19.4 8.4 L18.6 12.2 L13.4 12.2 Z" fill={_ink}/>
     <path d="M22 21 Q27.5 22 26.5 16 L28.5 18" stroke={p.mid} strokeWidth="1.5" fill="none" strokeLinecap="round"/>
     {o.flame && <path d="M13.5 6 Q16 -1 18.5 6 Q17 3.5 16 5 Q15 3.5 13.5 6 Z" fill={p.accent} filter={`url(#${gid}-g)`}/>}
   </>),

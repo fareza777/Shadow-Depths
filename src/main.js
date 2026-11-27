@@ -10,7 +10,7 @@
 import { LOG, setPlayerUiScale } from './config/constants.js';
 import { APP_VERSION } from './config/appInfo.js';
 import { Capacitor } from '@capacitor/core';
-import { setReduceMotion } from './config/layoutMetrics.js';
+import { setReduceMotion, setGraphicsQuality } from './config/layoutMetrics.js';
 import { perfMeter } from './debug/PerfMeter.js';
 
 // Native Play builds must never show the perf overlay (Capacitor hostname
@@ -30,22 +30,51 @@ try {
 const _splashStart = (typeof performance !== 'undefined' ? performance.now() : Date.now());
 const MIN_SPLASH_MS = (() => {
   try {
-    return Capacitor.isNativePlatform() ? 1600 : 2200;
+    return Capacitor.isNativePlatform() ? 1300 : 1500;
   } catch {
-    return 2200;
+    return 1500;
   }
 })();
+const F7_SPLASH_MS = 1750;
 
 function hideBootSplash({ immediate = false } = {}) {
   const splash = typeof document !== 'undefined' && document.getElementById('boot-splash');
-  if (!splash) return;
-  const remove = () => {
-    splash.classList.add('boot-splash--hide');
-    setTimeout(() => splash.remove(), 700);
+  const f7 = typeof document !== 'undefined' && document.getElementById('f7-splash');
+  const finishAll = () => {
+    splash?.remove();
+    f7?.remove();
   };
-  if (immediate) return remove();
+  if (immediate || !splash) {
+    finishAll();
+    return;
+  }
+  const showF7SecondSplash = () => {
+    splash.classList.add('boot-splash--hide');
+    setTimeout(() => splash.remove(), 450);
+    if (!f7) return;
+    let dismissed = false;
+    const dismissF7 = () => {
+      if (dismissed) return;
+      dismissed = true;
+      f7.classList.remove('f7-splash--show');
+      f7.classList.add('f7-splash--hide');
+      setTimeout(() => f7.remove(), 420);
+    };
+    f7.classList.add('f7-splash--show');
+    f7.addEventListener('pointerdown', dismissF7, { once: true });
+    const vid = document.getElementById('f7-splash-video');
+    if (vid && typeof vid.play === 'function') {
+      vid.currentTime = 0;
+      vid.addEventListener('ended', dismissF7, { once: true });
+      vid.play().catch(() => {
+        // Fallback SVG logo already visible beneath video.
+        vid.style.display = 'none';
+      });
+    }
+    setTimeout(dismissF7, F7_SPLASH_MS);
+  };
   const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - _splashStart;
-  setTimeout(remove, Math.max(0, MIN_SPLASH_MS - elapsed));
+  setTimeout(showF7SecondSplash, Math.max(0, MIN_SPLASH_MS - elapsed));
 }
 
 import { EventBus } from './core/EventBus.js';
@@ -211,9 +240,11 @@ async function bootstrap() {
 
   // Locale from saved meta (default 'en' if absent / unsupported).
   setLocale(state.state.meta.settings?.locale || 'en');
-  // Accessibility prefs from meta (affect layout FX + UI scale immediately).
+  // Accessibility & graphics prefs from meta (affect DPR + FX + UI scale immediately).
   setPlayerUiScale(state.state.meta.settings?.textScale || 1);
   setReduceMotion(!!state.state.meta.settings?.reduceMotion);
+  setGraphicsQuality(state.state.meta.settings?.graphicsQuality || 'high');
+  metaProgress.touchActive();
 
   // Analytics — passive event capture, persisted via saveMeta.
   // Hold a reference so it isn't garbage collected.

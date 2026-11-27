@@ -16,11 +16,11 @@ export function getViewportBottomY() {
 
 function portraitBandMetrics() {
   const bandY = getViewportBottomY();
-  const quickSlot = 48;
+  const quickSlot = 46;
   const quickGap = 4;
-  const quickY = bandY + 18;
-  const quickRowH = quickSlot + 12;
-  const dpadBtn = 58;
+  const quickY = bandY + 21;
+  const quickRowH = quickSlot + 10;
+  const dpadBtn = 56;
   const dpadGap = 5;
   const dpadSize = dpadBtn * 3 + dpadGap * 2;
   const dpadX = 10;

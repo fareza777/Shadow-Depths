@@ -48,7 +48,30 @@ export function rarityColor(r) {
  * @param {number} w panel width
  * @param {number} h panel height
  */
+const _ironPanelCache = new Map();
+
 export function drawIronPanel(ctx, x, y, w, h) {
+  const rw = Math.max(1, Math.round(w));
+  const rh = Math.max(1, Math.round(h));
+  if (typeof document !== 'undefined') {
+    const key = `${rw}x${rh}`;
+    let cv = _ironPanelCache.get(key);
+    if (!cv) {
+      cv = document.createElement('canvas');
+      cv.width = rw;
+      cv.height = rh;
+      const pctx = cv.getContext('2d');
+      if (pctx) _paintIronPanel(pctx, 0, 0, rw, rh);
+      if (_ironPanelCache.size >= 8) _ironPanelCache.delete(_ironPanelCache.keys().next().value);
+      _ironPanelCache.set(key, cv);
+    }
+    ctx.drawImage(cv, x, y, w, h);
+    return;
+  }
+  _paintIronPanel(ctx, x, y, w, h);
+}
+
+function _paintIronPanel(ctx, x, y, w, h) {
   // 1. Body gradient — top→middle→bottom (matches iron-screens.jsx).
   const g = ctx.createLinearGradient(x, y, x, y + h);
   g.addColorStop(0,    '#1f1820');
@@ -58,7 +81,7 @@ export function drawIronPanel(ctx, x, y, w, h) {
   ctx.fillStyle = g;
   ctx.fillRect(x, y, w, h);
 
-  // 2. Hammered radial highlights/shadows (PanelTexture).
+  // 2. Hammered radial highlights/shadows (baked once into offscreen panel cache).
   drawPanelTexture(ctx, x, y, w, h);
 
   // 3. Outer 3px ink border.
@@ -241,10 +264,8 @@ export function drawProgressBar(ctx, x, y, w, h, value, max, color) {
   ctx.fillRect(x + 1, y + 1, fillW - 2, 1);
   ctx.restore();
 
-  // Glow.
+  // Glow (zero shadowBlur).
   ctx.save();
-  ctx.shadowColor = color;
-  ctx.shadowBlur = 6;
   ctx.strokeStyle = color;
   ctx.lineWidth = 1;
   ctx.strokeRect(x + 0.5, y + 0.5, fillW - 1, h - 1);
@@ -381,14 +402,13 @@ export function drawEquipRow(renderer, x, y, w, h, slot, item) {
   ctx.lineWidth = 1;
   ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
 
-  // Optional subtle glow when filled.
+  // Optional subtle highlight when filled (zero shadowBlur).
   if (has) {
     ctx.save();
-    ctx.globalAlpha = 0.13;
-    ctx.shadowColor = col;
-    ctx.shadowBlur = 8;
+    ctx.globalAlpha = 0.22;
     ctx.strokeStyle = col;
-    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
     ctx.restore();
   }
 

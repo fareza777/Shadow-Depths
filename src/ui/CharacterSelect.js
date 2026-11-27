@@ -153,14 +153,20 @@ export class CharacterSelect {
   // --- render ------------------------------------------------------
   render(renderer) {
     if (!this.open) return;
-    const ctx = renderer.ctx;
     const screenH = Layout.canvasH || CANVAS_HEIGHT;
-    drawIronPanel(ctx, 0, 0, CANVAS_WIDTH, screenH);
-
-    this._renderHeader(renderer);
+    const uiKey = `char-ui|${this.index}|${CANVAS_WIDTH}|${screenH}|${Layout.dpr || 1}`;
+    const paintStatic = () => {
+      drawIronPanel(renderer.ctx, 0, 0, CANVAS_WIDTH, screenH);
+      this._renderHeader(renderer);
+      this._renderInfo(renderer);
+      this._renderButtons(renderer);
+    };
+    if (typeof renderer.drawCachedScreenLayerOnce === 'function') {
+      renderer.drawCachedScreenLayerOnce('char-select-ui', uiKey, paintStatic);
+    } else {
+      paintStatic();
+    }
     this._renderPortrait(renderer);
-    this._renderInfo(renderer);
-    this._renderButtons(renderer);
   }
 
   _renderHeader(r) {
@@ -199,19 +205,20 @@ export class CharacterSelect {
     pg.addColorStop(1, IRON_PALETTE.ink);
     ctx.fillStyle = pg;
     ctx.fillRect(p.x, p.y, p.w, p.h);
-    // Brass border + outer glow.
+    // Brass border + crisp outer rim (zero shadowBlur).
     ctx.save();
-    ctx.shadowColor = IRON_PALETTE.brass + '55';
-    ctx.shadowBlur = 14;
+    ctx.strokeStyle = IRON_PALETTE.brass + '44';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(p.x - 1, p.y - 1, p.w + 2, p.h + 2);
     ctx.strokeStyle = IRON_PALETTE.brass;
     ctx.lineWidth = 2;
     ctx.strokeRect(p.x + 1, p.y + 1, p.w - 2, p.h - 2);
     ctx.restore();
-    // Hero sprite.
-    const sprSize = p.w - 28;
+    // Hero sprite — slight inset + downward bias so tall helmet plumes stay inside the brass frame.
+    const sprSize = p.w - 34;
     r.sprites.draw(`hero_${this.currentKind()}`, ctx,
       p.x + (p.w - sprSize) / 2,
-      p.y + (p.h - sprSize) / 2,
+      p.y + (p.h - sprSize) / 2 + 4,
       { size: sprSize });
     // Corner brass rivets.
     drawBrassRivet(ctx, p.x + 6, p.y + 6, 3);
@@ -236,15 +243,13 @@ export class CharacterSelect {
     const def = this.currentDef();
     const p = this._portraitRect();
 
-    // Hero name — big spaced serif, brass glow.
+    // Hero name — big spaced serif (zero shadowBlur).
     const nameY = p.y + p.h + 24;
     ctx.save();
     ctx.font = `bold ${uiSize(20)}px ${FONT_DISPLAY}`;
     ctx.fillStyle = IRON_PALETTE.bone;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.shadowColor = IRON_PALETTE.brass + '55';
-    ctx.shadowBlur = 12;
     drawFittedSpacedText(ctx, def.name.toUpperCase(), CANVAS_WIDTH / 2, nameY,
       CANVAS_WIDTH - 48, 1.4);
     ctx.restore();
@@ -267,42 +272,52 @@ export class CharacterSelect {
       CANVAS_WIDTH / 2, roleY + 9, 1.5);
     ctx.restore();
 
-    // 3 tag chips.
+    // 3 tag chips — measure true spaced width so pills never collide or overflow.
     const tagsY = nameY + 64;
-    ctx.font = `bold ${uiSize(9)}px ${FONT_DISPLAY}`;
-    const chipW = [];
-    let total = 0;
-    for (const tag of def.tags) {
-      const w = ctx.measureText(tag.toUpperCase()).width + 14;
-      chipW.push(w);
-      total += w;
+    const tagSpacing = 1.2;
+    let tagFontSize = uiSize(8.5);
+    const maxTagsTotal = CANVAS_WIDTH - 28;
+    const measureChipWidths = (fSize, spacing) => {
+      ctx.font = `bold ${fSize}px ${FONT_DISPLAY}`;
+      return def.tags.map((tag) => {
+        const up = tag.toUpperCase();
+        return Math.ceil(ctx.measureText(up).width + Math.max(0, up.length - 1) * spacing + 16);
+      });
+    };
+    let chipW = measureChipWidths(tagFontSize, tagSpacing);
+    const chipGap = 6;
+    let total = chipW.reduce((a, b) => a + b, 0) + (def.tags.length - 1) * chipGap;
+    while (total > maxTagsTotal && tagFontSize > 8) {
+      tagFontSize -= 0.5;
+      chipW = measureChipWidths(tagFontSize, 0.8);
+      total = chipW.reduce((a, b) => a + b, 0) + (def.tags.length - 1) * chipGap;
     }
-    total += (def.tags.length - 1) * 6;
+    const usedSpacing = tagFontSize < uiSize(8.5) ? 0.8 : tagSpacing;
     let cx = (CANVAS_WIDTH - total) / 2;
     for (let i = 0; i < def.tags.length; i++) {
-      drawIronPlate(ctx, cx, tagsY, chipW[i], 20, { rivets: false });
+      drawIronPlate(ctx, cx, tagsY, chipW[i], 22, { rivets: false });
       ctx.save();
-      ctx.font = `bold ${uiSize(9)}px ${FONT_DISPLAY}`;
+      ctx.font = `bold ${tagFontSize}px ${FONT_DISPLAY}`;
       ctx.fillStyle = IRON_PALETTE.brass;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       drawSpacedText(ctx, def.tags[i].toUpperCase(),
-        cx + chipW[i] / 2, tagsY + 10, 1.5);
+        cx + chipW[i] / 2, tagsY + 11, usedSpacing);
       ctx.restore();
-      cx += chipW[i] + 6;
+      cx += chipW[i] + chipGap;
     }
 
-    const spellY = tagsY + 32;
+    const spellY = tagsY + 34;
     this._renderSpellCard(r, def, spellY);
 
-    const passiveY = spellY + 46;
+    const passiveY = spellY + 56;
     r.drawText(heroPassiveLabel(def.kind), CANVAS_WIDTH / 2, passiveY, {
-      size: uiSize(9), italic: true, align: 'center',
-      family: FONT_BODY, color: IRON_PALETTE.boneDim
+      size: uiSize(10), italic: true, align: 'center',
+      family: FONT_BODY, color: IRON_PALETTE.bone
     });
 
     // Stat strip — HP / ATK / DEF / DEX / TORCH.
-    const statsY = spellY + 62;
+    const statsY = passiveY + 24;
     const cells = [
       ['HP',    def.stats.hp ?? 30],
       ['ATK',   def.stats.atk],
@@ -331,34 +346,100 @@ export class CharacterSelect {
         ctx.fillRect(cx2, statsY - 2, 1, 44);
       }
     }
+
+    // Fill lower space cleanly in portrait mode: tactical dossier + 8-hero selector dots.
+    const btns = this._buttonLayout();
+    const dossierY = statsY + 56;
+    const availH = btns.choose.y - dossierY - 34;
+    if (!IS_LANDSCAPE && availH >= 64) {
+      this._renderTacticalDossier(r, def, dossierY, Math.min(118, availH));
+    }
+    if (!IS_LANDSCAPE) {
+      const dotY = btns.choose.y - 18;
+      const dotStep = 18;
+      const dotStart = CANVAS_WIDTH / 2 - ((HERO_ORDER.length - 1) * dotStep) / 2;
+      ctx.save();
+      for (let i = 0; i < HERO_ORDER.length; i++) {
+        const dx = dotStart + i * dotStep;
+        const active = i === this.index;
+        ctx.fillStyle = active ? IRON_PALETTE.brass : IRON_PALETTE.plate2;
+        ctx.beginPath();
+        ctx.arc(dx, dotY, active ? 4 : 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        if (active) {
+          ctx.strokeStyle = '#fff5d0';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  _renderTacticalDossier(r, def, y, h) {
+    const ctx = r.ctx;
+    const x = 24;
+    const w = CANVAS_WIDTH - 48;
+    drawIronPlate(ctx, x, y, w, h, { rivets: true });
+    ctx.save();
+    ctx.font = `bold ${uiSize(8.5)}px ${FONT_DISPLAY}`;
+    ctx.fillStyle = IRON_PALETTE.brass;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    drawSpacedText(ctx, 'VIGIL DOSSIER', CANVAS_WIDTH / 2, y + 10, 2);
+    ctx.restore();
+
+    // Subtle brass divider.
+    ctx.fillStyle = 'rgba(212,172,108,0.28)';
+    ctx.fillRect(x + 28, y + 26, w - 56, 1);
+
+    const roleTips = {
+      vigil: 'Endures heavy blows and holds chokepoints with steady armor.',
+      hollow: 'High melee strike power; sustains through relentless kills.',
+      inquisitor: 'Wide torchlight reveals threats early and controls rooms.',
+      reaver: 'Punishes packs up close; grows stronger right after each kill.',
+      pilgrim: 'Broadest lantern vision and nimble evasion for safe scouting.',
+      warden: 'Unbreakable frontline defense; shrugs off poison and slows foes.',
+      bladedancer: 'High dexterity and crit burst; thrives on rapid precision strikes.',
+      echobinder: 'Long-range shockwaves freeze threats before they close in.'
+    };
+    const tip = roleTips[def.kind] || def.subtitle;
+    drawWrappedCenteredText(ctx, tip, CANVAS_WIDTH / 2, y + 36, w - 36,
+      uiSize(10.5), 18, FONT_BODY, IRON_PALETTE.bone);
+
+    const torchNote = `Starting Vision: ${def.stats.torchRadius} tiles  ·  Role: ${(def.role || 'Wanderer').toUpperCase()}`;
+    r.drawText(torchNote, CANVAS_WIDTH / 2, y + h - 18, {
+      size: uiSize(8.5), align: 'center', baseline: 'middle',
+      family: FONT_MONO, color: IRON_PALETTE.boneDim
+    });
   }
 
   _renderSpellCard(r, def, y) {
     const ctx = r.ctx;
     const spell = HERO_SPELLS[def.kind];
     if (!spell) return;
-    const x = 54;
-    const w = CANVAS_WIDTH - 108;
-    const h = 42;
+    const x = 24;
+    const w = CANVAS_WIDTH - 48;
+    const h = 46;
     drawIronPlate(ctx, x, y, w, h, { rivets: false, glow: spell.color });
     ctx.save();
-    ctx.font = `bold ${uiSize(9)}px ${FONT_DISPLAY}`;
+    ctx.font = `bold ${uiSize(8.5)}px ${FONT_DISPLAY}`;
     ctx.fillStyle = spell.color || IRON_PALETTE.brass;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    drawSpacedText(ctx, 'MAGIC', x + 36, y + 7, 1.5);
+    drawSpacedText(ctx, 'SKILL', x + 36, y + 8, 1.5);
     ctx.restore();
-    r.drawText(spell.name.toUpperCase(), x + 76, y + 6, {
+    r.drawText(spell.name.toUpperCase(), x + 72, y + 7, {
       size: uiSize(11), bold: true, family: FONT_DISPLAY,
       color: IRON_PALETTE.bone
     });
     const meta = `CD ${spell.cooldown}${spell.range ? `  RNG ${spell.range}` : ''}${spell.radius ? `  AREA ${spell.radius}` : ''}`;
-    r.drawText(meta, x + w - 10, y + 7, {
+    r.drawText(meta, x + w - 10, y + 8, {
       size: uiSize(8), bold: true, align: 'right',
       family: FONT_MONO, color: IRON_PALETTE.boneDim
     });
-    drawFittedPlainText(ctx, spell.description, x + 76, y + 25, w - 88,
-      uiSize(9), FONT_BODY, IRON_PALETTE.boneDim);
+    drawFittedPlainText(ctx, spell.description, x + 72, y + 26, w - 84,
+      uiSize(9.5), FONT_BODY, IRON_PALETTE.boneDim);
   }
 
   _renderButtons(r) {
@@ -388,5 +469,28 @@ function drawFittedPlainText(ctx, text, x, y, maxW, preferredSize, family, color
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
   ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+function drawWrappedCenteredText(ctx, text, cx, y, maxW, size, lineH, family, color) {
+  ctx.save();
+  ctx.font = `${size}px ${family}`;
+  ctx.fillStyle = color;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  const words = String(text || '').split(/\s+/);
+  let line = '';
+  let row = 0;
+  for (const w of words) {
+    const test = line ? `${line} ${w}` : w;
+    if (ctx.measureText(test).width > maxW && line) {
+      ctx.fillText(line, cx, y + row * lineH);
+      line = w;
+      row += 1;
+    } else {
+      line = test;
+    }
+  }
+  if (line) ctx.fillText(line, cx, y + row * lineH);
   ctx.restore();
 }

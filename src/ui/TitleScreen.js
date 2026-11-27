@@ -23,7 +23,7 @@ import {
 } from './ironPanel.js';
 import { t } from '../content/i18n.js';
 import { setPlayerUiScale } from '../config/constants.js';
-import { setReduceMotion } from '../config/layoutMetrics.js';
+import { setReduceMotion, setGraphicsQuality, syncLayoutFromWindow } from '../config/layoutMetrics.js';
 import { APP_NAME, APP_VERSION } from '../config/appInfo.js';
 import { openPlayStore } from '../platform/playStore.js';
 
@@ -35,6 +35,7 @@ const BRASS_WHITE = '#fff5d0';
 const MENU_LABEL_KEYS = {
   continue: 'title.continue',
   newRun: 'title.newrun',
+  rewards: 'title.rewards',
   tutorial: 'title.tutorial',
   daily: 'title.daily',
   unlock: 'title.unlock',
@@ -46,13 +47,14 @@ const MENU_LABEL_KEYS = {
 };
 
 const MENU = [
-  { id: 'newRun',   icon: '+', labelKey: 'title.newrun',  sub: 'Permadeath' },
-  { id: 'tutorial', icon: '?', labelKey: 'title.tutorial', sub: '2 floors' },
-  { id: 'daily',    icon: '☼', labelKey: 'title.daily',   sub: '' },
-  { id: 'unlock',   icon: '◆', labelKey: 'title.unlock',  sub: '' },
-  { id: 'shop',     icon: '◈', labelKey: 'title.shop',    sub: '' },
-  { id: 'codex',    icon: '✦', labelKey: 'title.codex',   sub: '' },
-  { id: 'meta',     icon: '★', labelKey: 'title.meta',    sub: '' },
+  { id: 'newRun',   icon: '⚔', labelKey: 'title.newrun',   sub: 'Enter the Depths', hero: true },
+  { id: 'rewards',  icon: '◈', label: 'REWARDS',            sub: 'Daily & Offline',  banner: true },
+  { id: 'daily',    icon: '☼', labelKey: 'title.daily',    sub: '' },
+  { id: 'shop',     icon: '⚒', labelKey: 'title.shop',     sub: '' },
+  { id: 'codex',    icon: '✦', labelKey: 'title.codex',    sub: '' },
+  { id: 'meta',     icon: '★', labelKey: 'title.meta',     sub: '' },
+  { id: 'tutorial', icon: '?', labelKey: 'title.tutorial', sub: 'Guided' },
+  { id: 'unlock',   icon: '◆', labelKey: 'title.unlock',   sub: '' },
   { id: 'settings', icon: '⚙', labelKey: 'title.settings', sub: '' },
   { id: 'about',    icon: 'i', labelKey: 'title.about',    sub: '' }
 ];
@@ -135,55 +137,80 @@ export class TitleScreen {
     const menuItems = this._menuItems();
     if (this.selected >= menuItems.length) this.selected = 0;
 
-    // Rising embers (instead of falling dust)
+    // Rising embers (behind menu cards)
     this._renderEmbers(renderer);
 
-    // Brass ornament row above title — lines + ✶ + diamond + ✶ + lines
-    this._renderTitleOrnament(renderer, LAYOUT.logoY - 22);
-
-    const titleSize = TitleScreen._fitTitleSize(renderer, 'SHADOW DEPTHS', uiSize(LAYOUT.logoSize));
-    this._renderShimmerTitle(renderer, 'SHADOW DEPTHS', CANVAS_WIDTH / 2, LAYOUT.logoY, titleSize);
-
-    renderer.drawText('✦  ·  ✦', CANVAS_WIDTH / 2, LAYOUT.ornY,
-      { size: uiSize(16), align: 'center', color: BRASS_DARK, family: FONT_DISPLAY });
-    renderer.drawText('a melancholic descent', CANVAS_WIDTH / 2, LAYOUT.tagY,
-      { size: uiSize(LAYOUT.tagSize), italic: true, align: 'center',
-        family: FONT_BODY, color: COLOR.textMuted });
-
-    // --- Stats: high score + coins ---
+    // Cache the entire title header, stats, menu cards, and footer into ONE
+    // persistent offscreen bitmap so idle title frames do only 2 blits + embers
+    // (eliminates 12 gradient allocations + 40 drawText calls per frame).
     const hs = this.state.state.meta.highscore || 0;
     const coins = this.state.state.meta.coins || 0;
-    if (hs > 0) {
-      renderer.drawText(`high score · ${hs}`, CANVAS_WIDTH / 2, LAYOUT.hsY,
-        { size: uiSize(12), align: 'center', color: COLOR.textXP, family: FONT_BODY, italic: true });
-    }
-    renderer.drawText(`◈  ${coins} coins`, CANVAS_WIDTH / 2, LAYOUT.coinY,
-      { size: uiSize(15), align: 'center', color: COLOR.gold, bold: true, family: FONT_MONO });
-
-    // --- Menu rows ---
-    this._renderMenuRows(renderer, menuItems);
-
-    // --- Footer ---
     const runs = (this.state.state.meta.runsCompleted || 0) + (this.state.state.meta.runsDied || 0);
     const enemies = (this.state.state.meta.runHistory || [])
       .reduce((sum, r) => sum + (r.floorsCleared || 0) * 5, 0);
     const relics = Object.keys(this.content.items || {}).length;
-    if (this.meta?.upgradeLevel?.('depth_foresight')) {
-      const biomes = this.content.biomes?.biomes || [];
-      const next = biomes[1] || biomes[0];
-      if (next) {
-        renderer.drawText(
-          `foresight · ${next.name}`,
-          CANVAS_WIDTH / 2, LAYOUT.footerY - uiSize(16),
-          { size: uiSize(11), italic: true, align: 'center', family: FONT_BODY, color: IRON_PALETTE.brass }
-        );
+    const rewardHot = this._hasClaimableRewards();
+    const canContinue = !!this.state.state.run?.canContinue;
+    const floorIdx = this.state.state.run?.floorIndex ?? -1;
+    const fgKey = [
+      'title-fg',
+      Layout.canvasW, Layout.canvasH, Layout.dpr || 1,
+      this.selected, hs, coins, runs, enemies, relics,
+      rewardHot ? 1 : 0, canContinue ? 1 : 0, floorIdx,
+      this.meta?.upgradeLevel?.('depth_foresight') || 0,
+      this.state.state.meta.settings?.textScale || 1,
+      this.state.state.meta.settings?.locale || 'en',
+      this.billing?.isPremium?.() ? 1 : 0
+    ].join('|');
+
+    const paintForeground = () => {
+      // Brass ornament row above title — lines + ✶ + diamond + ✶ + lines
+      this._renderTitleOrnament(renderer, LAYOUT.logoY - 22);
+
+      const titleSize = TitleScreen._fitTitleSize(renderer, 'SHADOW DEPTHS', uiSize(LAYOUT.logoSize));
+      this._renderShimmerTitle(renderer, 'SHADOW DEPTHS', CANVAS_WIDTH / 2, LAYOUT.logoY, titleSize);
+
+      renderer.drawText('✦  ·  ✦', CANVAS_WIDTH / 2, LAYOUT.ornY,
+        { size: uiSize(16), align: 'center', color: BRASS_DARK, family: FONT_DISPLAY });
+      renderer.drawText('a melancholic descent', CANVAS_WIDTH / 2, LAYOUT.tagY,
+        { size: uiSize(LAYOUT.tagSize), italic: true, align: 'center',
+          family: FONT_BODY, color: COLOR.textMuted });
+
+      // --- Stats: high score + coins ---
+      if (hs > 0) {
+        renderer.drawText(`high score · ${hs}`, CANVAS_WIDTH / 2, LAYOUT.hsY,
+          { size: uiSize(12), align: 'center', color: COLOR.textXP, family: FONT_BODY, italic: true });
       }
+      renderer.drawText(`◈  ${coins} coins`, CANVAS_WIDTH / 2, LAYOUT.coinY,
+        { size: uiSize(15), align: 'center', color: COLOR.gold, bold: true, family: FONT_MONO });
+
+      // --- Menu rows ---
+      this._renderMenuRows(renderer, menuItems);
+
+      // --- Footer ---
+      if (this.meta?.upgradeLevel?.('depth_foresight')) {
+        const biomes = this.content.biomes?.biomes || [];
+        const next = biomes[1] || biomes[0];
+        if (next) {
+          renderer.drawText(
+            `foresight · ${next.name}`,
+            CANVAS_WIDTH / 2, LAYOUT.footerY - uiSize(16),
+            { size: uiSize(11), italic: true, align: 'center', family: FONT_BODY, color: IRON_PALETTE.brass }
+          );
+        }
+      }
+      renderer.drawText(
+        `the depths remember you  ·  ${runs} runs  ·  ${enemies}+ foes  ·  ${relics} relics`,
+        CANVAS_WIDTH / 2, LAYOUT.footerY,
+        { size: uiSize(11), italic: true, align: 'center', family: FONT_BODY, color: COLOR.textMuted }
+      );
+    };
+
+    if (typeof renderer.drawCachedScreenLayerOnce === 'function') {
+      renderer.drawCachedScreenLayerOnce('title-fg', fgKey, paintForeground);
+    } else {
+      paintForeground();
     }
-    renderer.drawText(
-      `the depths remember you  ·  ${runs} runs  ·  ${enemies}+ foes  ·  ${relics} relics`,
-      CANVAS_WIDTH / 2, LAYOUT.footerY,
-      { size: uiSize(11), italic: true, align: 'center', family: FONT_BODY, color: COLOR.textMuted }
-    );
 
     if (this.modal === 'controls') this._renderControls(renderer);
     else if (this.modal === 'settings') this._renderSettings(renderer);
@@ -191,6 +218,7 @@ export class TitleScreen {
     else if (this.modal === 'meta') this._renderMeta(renderer);
     else if (this.modal === 'codex') this._renderCodex(renderer);
     else if (this.modal === 'about') this._renderAbout(renderer);
+    else if (this.modal === 'rewards') this._renderRewards(renderer);
 
     if (this.paywall?.open) this.paywall.render(renderer);
   }
@@ -199,24 +227,80 @@ export class TitleScreen {
     const run = this.state.state.run;
     if (!run?.canContinue) return MENU;
     return [
-      { id: 'continue', icon: '▶', labelKey: 'title.continue', sub: '' },
+      { id: 'continue', icon: '▶', labelKey: 'title.continue', sub: '', hero: true },
       ...MENU
     ];
   }
 
-  _renderMenuRows(r, menuItems = this._menuItems()) {
-    const ctx = r.ctx;
-    const rowH = LAYOUT.rowH;
-    const rowW = LAYOUT.rowW;
-    const x = (CANVAS_WIDTH - rowW) / 2;
+  _menuCardRects(menuItems = this._menuItems()) {
+    if (IS_LANDSCAPE) {
+      const rowW = LAYOUT.rowW;
+      const rowH = LAYOUT.rowH;
+      const x = (CANVAS_WIDTH - rowW) / 2;
+      return menuItems.map((item, i) => ({
+        item, index: i, compact: false,
+        x, y: LAYOUT.baseY + i * (rowH + LAYOUT.rowGap), w: rowW, h: rowH
+      }));
+    }
+    const fullW = 392;
+    const baseX = (CANVAS_WIDTH - fullW) / 2;
+    const colGap = 10;
+    const colW = (fullW - colGap) / 2;
+    const rects = [];
+    let y = LAYOUT.baseY;
+    let gridCol = 0;
+    let gridRowY = y;
+
     for (let i = 0; i < menuItems.length; i++) {
       const item = menuItems[i];
-      const y = LAYOUT.baseY + i * (rowH + LAYOUT.rowGap);
-      const selected = i === this.selected;
+      if (item.hero || item.banner) {
+        if (gridCol !== 0) {
+          y = gridRowY + 56 + 8;
+          gridCol = 0;
+        }
+        const h = item.hero ? 58 : 48;
+        rects.push({ item, index: i, compact: false, x: baseX, y, w: fullW, h });
+        y += h + 9;
+        gridRowY = y;
+      } else {
+        if (gridCol === 0) gridRowY = y;
+        const h = 54;
+        const x = baseX + gridCol * (colW + colGap);
+        rects.push({ item, index: i, compact: true, x, y: gridRowY, w: colW, h });
+        gridCol += 1;
+        if (gridCol >= 2) {
+          gridCol = 0;
+          y = gridRowY + h + 8;
+        }
+      }
+    }
+    return rects;
+  }
+
+  _hasClaimableRewards() {
+    return !!(this.meta?.canClaimDailyReward?.() || this.meta?.pendingOfflineInfo?.().ready);
+  }
+
+  _renderMenuRows(r, menuItems = this._menuItems()) {
+    const ctx = r.ctx;
+    const rects = this._menuCardRects(menuItems);
+    const tSec = this._t;
+    for (const card of rects) {
+      const { item, index, compact, x, y, w, h } = card;
+      const selected = index === this.selected;
+      const rewardHot = item.id === 'rewards' && this._hasClaimableRewards();
+      const label = item.label || t(item.labelKey || MENU_LABEL_KEYS[item.id] || item.id);
+      const sub = this._statusFor(item);
+
       ctx.save();
-      // Iron-plate vertical gradient (selected rows shift one step lighter).
-      const g = ctx.createLinearGradient(x, y, x, y + rowH);
-      if (selected) {
+      const g = ctx.createLinearGradient(x, y, x, y + h);
+      if (item.hero) {
+        g.addColorStop(0, selected ? '#3c2e22' : '#2d221c');
+        g.addColorStop(1, selected ? '#1c1512' : '#141016');
+      } else if (rewardHot) {
+        g.addColorStop(0, '#33281d');
+        g.addColorStop(1, '#161114');
+      } else if (selected) {
         g.addColorStop(0, IRON.plate1);
         g.addColorStop(1, IRON.plate0);
       } else {
@@ -224,81 +308,77 @@ export class TitleScreen {
         g.addColorStop(1, IRON.ink);
       }
       ctx.fillStyle = g;
-      ctx.fillRect(x, y, rowW, rowH);
+      ctx.fillRect(x, y, w, h);
 
-      // Hammered noise highlight.
-      ctx.globalAlpha = 0.06;
-      ctx.fillStyle = '#a09aa0';
-      const rg = ctx.createRadialGradient(x + rowW * 0.25, y + rowH * 0.3, 0,
-        x + rowW * 0.25, y + rowH * 0.3, rowW * 0.4);
-      rg.addColorStop(0, 'rgba(170,160,170,0.7)');
-      rg.addColorStop(1, 'rgba(170,160,170,0)');
-      ctx.fillStyle = rg;
-      ctx.fillRect(x, y, rowW, rowH);
-      ctx.globalAlpha = 1;
-
-      if (selected) {
-        // Animated pulse-glow halo around selected row.
-        const pulse = 0.5 + 0.5 * Math.sin(t * 1.8);
-        ctx.shadowColor = BRASS;
-        ctx.shadowBlur = 8 + pulse * 14;
-        ctx.strokeStyle = BRASS;
-        ctx.lineWidth = 2;
-        ctx.strokeRect(x + 0.5, y + 0.5, rowW - 1, rowH - 1);
-        ctx.shadowBlur = 0;
-        // Underline beneath label.
-        ctx.fillStyle = BRASS;
-        ctx.fillRect(x + 60, y + rowH - 12, 40, 1);
+      if (selected || item.hero || rewardHot) {
+        const pulse = 0.5 + 0.5 * Math.sin(tSec * (rewardHot ? 3.2 : 1.8));
+        ctx.globalAlpha = 0.18 + pulse * 0.16;
+        ctx.strokeStyle = rewardHot ? '#f5c460' : BRASS;
+        ctx.lineWidth = 4;
+        ctx.strokeRect(x - 1, y - 1, w + 2, h + 2);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = rewardHot ? '#f5c460' : (selected ? BRASS_HI : BRASS);
+        ctx.lineWidth = (selected || item.hero) ? 2 : 1.4;
+        ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
       } else {
-        ctx.strokeStyle = IRON.ink;
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(x + 0.5, y + 0.5, rowW - 1, rowH - 1);
+        ctx.strokeStyle = '#3c3448';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
       }
-      // Top bevel highlight + bottom shadow.
       ctx.fillStyle = `${IRON.plateHi}88`;
-      ctx.fillRect(x + 1, y + 1, rowW - 2, 1);
+      ctx.fillRect(x + 1, y + 1, w - 2, 1);
       ctx.fillStyle = IRON.ink;
-      ctx.fillRect(x + 1, y + rowH - 2, rowW - 2, 1);
-      // Corner rivets for selected rows (matches jsx).
-      if (selected) {
-        drawBrassRivet(ctx, x + 5, y + 5, 2.5);
-        drawBrassRivet(ctx, x + rowW - 5, y + 5, 2.5);
-        drawBrassRivet(ctx, x + 5, y + rowH - 5, 2.5);
-        drawBrassRivet(ctx, x + rowW - 5, y + rowH - 5, 2.5);
+      ctx.fillRect(x + 1, y + h - 2, w - 2, 1);
+      if (selected || item.hero) {
+        drawBrassRivet(ctx, x + 5, y + 5, 2.3);
+        drawBrassRivet(ctx, x + w - 5, y + 5, 2.3);
+        drawBrassRivet(ctx, x + 5, y + h - 5, 2.3);
+        drawBrassRivet(ctx, x + w - 5, y + h - 5, 2.3);
       }
       ctx.restore();
 
-      const iconCx = x + 32;
-      // Icon glow on selected — drop-shadow on the glyph itself.
-      if (selected) {
-        ctx.save();
-        ctx.shadowColor = BRASS;
-        ctx.shadowBlur = 6;
-        r.drawText(item.icon, iconCx, y + rowH / 2,
-          { size: uiSize(22), bold: true, align: 'center', baseline: 'middle',
-            family: FONT_DISPLAY, color: BRASS });
-        ctx.restore();
-      } else {
-        r.drawText(item.icon, iconCx, y + rowH / 2,
-          { size: uiSize(20), bold: true, align: 'center', baseline: 'middle',
-            family: FONT_DISPLAY, color: IRON.boneDim });
-      }
-      r.drawText(t(item.labelKey || MENU_LABEL_KEYS[item.id] || item.id), x + 62, y + rowH / 2,
-        { size: uiSize(16), bold: true, align: 'left', baseline: 'middle',
-          family: FONT_DISPLAY, color: selected ? BRASS_HI : IRON.bone });
-      const sub = this._statusFor(item);
-      if (sub) {
-        r.drawText(sub, x + rowW - (selected ? 36 : 12), y + rowH / 2,
-          { size: uiSize(12), italic: true, align: 'right', baseline: 'middle',
-            family: FONT_BODY, color: selected ? BRASS : COLOR.textMuted });
-      }
-      if (selected) {
-        // Bobbing arrow chevron on selected row (matches jsx sd-bob).
-        const bob = Math.sin(this._t * 3.9) * 2;
-        r.drawText('›', x + rowW - 18, y + rowH / 2 + bob, {
-          size: uiSize(22), bold: true, align: 'center', baseline: 'middle',
-          family: FONT_DISPLAY, color: BRASS
+      if (compact) {
+        // 2-column compact card: crisp icon left + title top + subtext below.
+        const iconCx = x + 22;
+        r.drawText(item.icon, iconCx, y + h / 2, {
+          size: uiSize(17), bold: true, align: 'center', baseline: 'middle',
+          family: FONT_DISPLAY, color: selected ? BRASS_HI : BRASS
         });
+        r.drawText(label, x + 40, y + (sub ? 18 : h / 2), {
+          size: uiSize(11.5), bold: true, align: 'left', baseline: 'middle',
+          family: FONT_DISPLAY, color: selected ? BRASS_HI : IRON.bone
+        });
+        if (sub) {
+          r.drawText(sub, x + 40, y + 38, {
+            size: uiSize(9.5), italic: true, align: 'left', baseline: 'middle',
+            family: FONT_BODY, color: selected ? BRASS : COLOR.textMuted
+          });
+        }
+      } else {
+        const iconCx = x + 32;
+        r.drawText(item.icon, iconCx, y + h / 2, {
+          size: uiSize(item.hero ? 22 : 19), bold: true, align: 'center', baseline: 'middle',
+          family: FONT_DISPLAY, color: (selected || item.hero || rewardHot) ? BRASS_HI : IRON.boneDim
+        });
+        r.drawText(label, x + 60, y + h / 2, {
+          size: uiSize(item.hero ? 17 : 14), bold: true, align: 'left', baseline: 'middle',
+          family: FONT_DISPLAY, color: (selected || item.hero) ? BRASS_HI : IRON.bone
+        });
+        if (sub) {
+          r.drawText(sub, x + w - (selected || item.hero ? 32 : 14), y + h / 2, {
+            size: uiSize(rewardHot ? 11.5 : 11), bold: rewardHot, italic: !rewardHot,
+            align: 'right', baseline: 'middle',
+            family: rewardHot ? FONT_MONO : FONT_BODY,
+            color: rewardHot ? '#ffe082' : (selected || item.hero ? BRASS : COLOR.textMuted)
+          });
+        }
+        if (selected || item.hero) {
+          const bob = Math.sin(tSec * 3.9) * 2;
+          r.drawText('›', x + w - 16, y + h / 2 + bob, {
+            size: uiSize(22), bold: true, align: 'center', baseline: 'middle',
+            family: FONT_DISPLAY, color: BRASS
+          });
+        }
       }
     }
   }
@@ -310,7 +390,14 @@ export class TitleScreen {
       const floor = (run.floorIndex || 0) + 1;
       return `F${floor}/100 · Lv ${run.level || 1}`;
     }
-    if (item.id === 'newRun') return 'permadeath';
+    if (item.id === 'newRun') return '100 floors · 8 heroes';
+    if (item.id === 'rewards') {
+      const daily = this.meta?.nextDailyRewardInfo?.();
+      const offline = this.meta?.pendingOfflineInfo?.();
+      const claimable = (daily && !daily.claimedToday ? daily.coins : 0) + (offline?.ready ? offline.coins : 0);
+      if (claimable > 0) return `CLAIM +${claimable} ◈`;
+      return daily ? `Day ${daily.dayNumber} claimed` : 'Daily & Offline';
+    }
     if (item.id === 'tutorial') return 'guided';
     if (item.id === 'shop') {
       const coins = this.state.state.meta.coins || 0;
@@ -373,6 +460,28 @@ export class TitleScreen {
         if (idx === 99) { this.modal = null; return; }
         if (this.modal === 'about' && idx === 500) {
           this._openRatingPage();
+          return;
+        }
+        if (this.modal === 'about' && idx === 501) {
+          this._shareGame();
+          return;
+        }
+        if (this.modal === 'rewards' && idx === 600) {
+          const res = this.meta?.claimDailyReward?.();
+          if (res?.ok) {
+            Object.assign(this.state.state.meta, this.meta.state);
+            this._shopFeedback = `Daily Day ${res.dayNumber}: +${res.coins} coins!`;
+            this._shopFeedbackUntil = this._t + 2.5;
+          }
+          return;
+        }
+        if (this.modal === 'rewards' && idx === 601) {
+          const res = this.meta?.claimOfflineRewards?.();
+          if (res?.ok) {
+            Object.assign(this.state.state.meta, this.meta.state);
+            this._shopFeedback = `Watchman's Cache: +${res.coins} coins!`;
+            this._shopFeedbackUntil = this._t + 2.5;
+          }
           return;
         }
         if (this.modal === 'shop' && typeof idx === 'number' && idx >= 200 && idx < 300) {
@@ -447,6 +556,26 @@ export class TitleScreen {
             const next = (this.meta.state.settings?.textScale || 1) > 1 ? 1 : 1.15;
             this.meta.setSetting('textScale', next);
             setPlayerUiScale(next);
+          }
+          return;
+        }
+        if (this.modal === 'settings' && idx === 310) {
+          if (this.meta) {
+            const order = ['high', 'balanced', 'low'];
+            const cur = this.meta.state.settings?.graphicsQuality || 'high';
+            const next = order[(order.indexOf(cur) + 1) % order.length];
+            this.meta.setSetting('graphicsQuality', next);
+            setGraphicsQuality(next);
+            const canvas = typeof document !== 'undefined' && document.getElementById('game-canvas');
+            if (canvas) syncLayoutFromWindow(canvas);
+          }
+          return;
+        }
+        if (this.modal === 'settings' && idx === 311) {
+          if (this.meta) {
+            const cur = this.meta.state.settings?.theme || 'dark';
+            const next = cur === 'dark' ? 'parchment' : 'dark';
+            this.meta.setSetting('theme', next);
           }
           return;
         }
@@ -530,6 +659,7 @@ export class TitleScreen {
       }
       this.paywall?.show('menu');
     }
+    else if (id === 'rewards') { this.modal = 'rewards'; }
     else if (id === 'shop') { this.modal = 'shop'; this._shopScroll = 0; }
     else if (id === 'codex') {
       this.modal = 'codex';
@@ -583,13 +713,13 @@ export class TitleScreen {
       size: uiSize(20), bold: true, align: 'center',
       family: FONT_DISPLAY, color: IRON_PALETTE.brass
     });
-    let ruleY = titleY + 16;
+    let ruleY = titleY + 24;
     if (subtitle) {
-      r.drawText(subtitle, cx, g.modalY + 42, {
-        size: uiSize(11), italic: true, align: 'center',
+      r.drawText(subtitle, cx, g.modalY + 44, {
+        size: uiSize(10.5), italic: true, align: 'center',
         family: FONT_BODY, color: IRON_PALETTE.boneDim
       });
-      ruleY = g.modalY + 54;
+      ruleY = g.modalY + 62;
     }
     r.ctx.fillStyle = IRON_PALETTE.brassDark;
     r.ctx.fillRect(g.modalX + 14, ruleY, g.modalW - 28, 1);
@@ -706,18 +836,19 @@ export class TitleScreen {
       const colW = (modalW - 40 - 16) / 2;
       const col1X = modalX + 20;
       const col2X = col1X + colW + 16;
-      const bodyTop = 62;
+      const bodyTop = 58;
       const soundLabelY = bodyTop;
-      const soundCardY = soundLabelY + 14;
-      const soundCardH = 30;
-      const pillsLabelY = soundCardY + soundCardH + 12;
+      const soundCardY = soundLabelY + 12;
+      const soundCardH = 28;
+      const pillsLabelY = soundCardY + soundCardH + 10;
       const pillsY = pillsLabelY + 12;
       const pillsH = btnH;
-      const row1Y = pillsY + pillsH + 10;
-      const row2Y = row1Y + btnH + 8;
-      const restoreY = row2Y + btnH + 10;
+      const row1Y = pillsY + pillsH + 8;
+      const row2Y = row1Y + btnH + 6;
+      const row3Y = row2Y + btnH + 6;
+      const restoreY = row3Y + btnH + 8;
       const hintY = restoreY + btnH + 6;
-      const closeY = hintY + 16;
+      const closeY = hintY + 14;
       const modalH = closeY + closeH + 10;
       const modalY = Math.max(4, (canvasH - modalH) / 2);
       const y0 = modalY;
@@ -743,42 +874,41 @@ export class TitleScreen {
         contrastX: col1X, contrastW: colW,
         textY: y0 + row2Y, textH: btnH,
         textX: col2X, textW: colW,
+        qualityY: y0 + row3Y, qualityH: btnH,
+        qualityX: col1X, qualityW: colW,
+        themeY: y0 + row3Y, themeH: btnH,
+        themeX: col2X, themeW: colW,
         restoreY: y0 + restoreY, restoreH: btnH,
         restoreX: modalX + 20, restoreW: modalW - 40,
         hintY: y0 + hintY
       };
     }
 
-    const bodyTop = 58;
+    const bodyTop = 68;
     const soundLabelY = bodyTop;
-    const soundCardY = soundLabelY + 16;
+    const soundCardY = soundLabelY + 17;
     const soundCardH = 34;
-    const soundHintY = soundCardY + soundCardH + 10;
-    // 24px gap (was 18) — the 12px hint line above used to overlap this label.
-    const orientLabelY = soundCardY + soundCardH + 24;
-    const orientBtnY = orientLabelY + 14;
-    const analyticsY = orientBtnY + btnH + 14;
-    const analyticsH = btnH;
-    const motionY = analyticsY + analyticsH + 10;
-    const motionH = btnH;
-    const contrastY = motionY + motionH + 10;
-    const contrastH = btnH;
-    const textY = contrastY + contrastH + 10;
-    const textH = btnH;
-    const restoreY = textY + textH + 14;
-    const restoreH = btnH;
-    const hintY = restoreY + restoreH + 10;
-    const closeY = hintY + 20;
+    const soundHintY = soundCardY + soundCardH + 6;
+    const orientLabelY = soundHintY + 20;
+    const orientBtnY = orientLabelY + 16;
+    const colGap = 10;
+    const halfW = (modalW - 40 - colGap) / 2;
+    const leftX = modalX + 20;
+    const rightX = leftX + halfW + colGap;
+    const rowH = 42;
+    const qualityY = orientBtnY + btnH + 14;
+    const analyticsY = qualityY + rowH + 10;
+    const contrastY = analyticsY + rowH + 10;
+    const restoreY = contrastY + rowH + 12;
+    const hintY = restoreY + rowH + 10;
+    const closeY = hintY + 18;
     const modalH = closeY + closeH + 14;
-    const modalY = Math.max(8, (canvasH - modalH) / 2 - 8);
+    const modalY = Math.max(8, (canvasH - modalH) / 2 - 4);
 
     const y0 = modalY;
     return {
       modalX, modalY, modalW, modalH,
       btnW, btnH, btnGap, baseX, closeH,
-      // ABSOLUTE y — this used to be returned relative (570) while the
-      // renderer + hit-test treated it as absolute, so CLOSE painted on top
-      // of the HIGH-CONTRAST row.
       closeY: y0 + closeY,
       soundLabelY: y0 + soundLabelY,
       soundCardY: y0 + soundCardY,
@@ -790,26 +920,13 @@ export class TitleScreen {
       orientLabelX: CANVAS_WIDTH / 2,
       orientBtnY: y0 + orientBtnY,
       orientBaseX: baseX,
-      analyticsY: y0 + analyticsY,
-      analyticsH,
-      analyticsX: modalX + 20,
-      analyticsW: modalW - 40,
-      motionY: y0 + motionY,
-      motionH,
-      motionX: modalX + 20,
-      motionW: modalW - 40,
-      contrastY: y0 + contrastY,
-      contrastH,
-      contrastX: modalX + 20,
-      contrastW: modalW - 40,
-      textY: y0 + textY,
-      textH,
-      textX: modalX + 20,
-      textW: modalW - 40,
-      restoreY: y0 + restoreY,
-      restoreH,
-      restoreX: modalX + 20,
-      restoreW: modalW - 40,
+      qualityY: y0 + qualityY, qualityH: rowH, qualityX: leftX, qualityW: halfW,
+      themeY: y0 + qualityY, themeH: rowH, themeX: rightX, themeW: halfW,
+      analyticsY: y0 + analyticsY, analyticsH: rowH, analyticsX: leftX, analyticsW: halfW,
+      motionY: y0 + analyticsY, motionH: rowH, motionX: rightX, motionW: halfW,
+      contrastY: y0 + contrastY, contrastH: rowH, contrastX: leftX, contrastW: halfW,
+      textY: y0 + contrastY, textH: rowH, textX: rightX, textW: halfW,
+      restoreY: y0 + restoreY, restoreH: rowH, restoreX: modalX + 20, restoreW: modalW - 40,
       hintY: y0 + hintY
     };
   }
@@ -824,6 +941,8 @@ export class TitleScreen {
     const reduceMotion = !!settings.reduceMotion;
     const hiContrast = !!settings.highContrastThreats;
     const textLarge = (settings.textScale || 1) > 1;
+    const quality = (settings.graphicsQuality || 'high').toUpperCase();
+    const theme = settings.theme === 'parchment' ? 'LIGHT' : 'DARK';
     const g = this._settingsLayout();
     this._renderIronModalChrome(r, g, t('title.settings'), 'iron-clad preferences');
 
@@ -831,7 +950,7 @@ export class TitleScreen {
       size: uiSize(11), align: 'center', family: FONT_DISPLAY, color: IRON_PALETTE.brass
     });
     drawInsetCard(r.ctx, g.soundCardX, g.soundCardY, g.soundCardW, g.soundCardH);
-    r.drawText(`${vol}%  ·  music & effects`, CANVAS_WIDTH / 2, g.soundCardY + g.soundCardH / 2, {
+    r.drawText(`${vol}%  ·  ambient & effects`, CANVAS_WIDTH / 2, g.soundCardY + g.soundCardH / 2, {
       size: uiSize(12), bold: true, align: 'center', baseline: 'middle',
       family: FONT_MONO, color: IRON_PALETTE.bone
     });
@@ -852,18 +971,25 @@ export class TitleScreen {
       this._renderIronPill(r, bx, g.orientBtnY, g.btnW, g.btnH, label, orient === key);
     }
 
+    drawIronActionButton(r, g.qualityX, g.qualityY, g.qualityW, g.qualityH,
+      `GFX · ${quality}`,
+      { accent: IRON_PALETTE.brass, fontSize: uiSize(10) });
+    drawIronActionButton(r, g.themeX, g.themeY, g.themeW, g.themeH,
+      `THEME · ${theme}`,
+      { accent: IRON_PALETTE.brass, fontSize: uiSize(10) });
+
     drawIronActionButton(r, g.analyticsX, g.analyticsY, g.analyticsW, g.analyticsH,
-      analyticsOn ? t('settings.analytics_on') : t('settings.analytics_off'),
-      { accent: analyticsOn ? IRON_PALETTE.brass : '#8a8098', fontSize: uiSize(11) });
+      analyticsOn ? 'STATS · ON' : 'STATS · OFF',
+      { accent: analyticsOn ? IRON_PALETTE.brass : '#8a8098', fontSize: uiSize(10) });
     drawIronActionButton(r, g.motionX, g.motionY, g.motionW, g.motionH,
-      reduceMotion ? t('settings.reduce_motion_on') : t('settings.reduce_motion_off'),
-      { accent: reduceMotion ? IRON_PALETTE.brass : '#8a8098', fontSize: uiSize(11) });
+      reduceMotion ? 'MOTION · LOW' : 'MOTION · FULL',
+      { accent: reduceMotion ? IRON_PALETTE.brass : '#8a8098', fontSize: uiSize(10) });
     drawIronActionButton(r, g.contrastX, g.contrastY, g.contrastW, g.contrastH,
-      hiContrast ? t('settings.contrast_on') : t('settings.contrast_off'),
-      { accent: hiContrast ? IRON_PALETTE.brass : '#8a8098', fontSize: uiSize(11) });
+      hiContrast ? 'THREAT · HIGH' : 'THREAT · STD',
+      { accent: hiContrast ? IRON_PALETTE.brass : '#8a8098', fontSize: uiSize(10) });
     drawIronActionButton(r, g.textX, g.textY, g.textW, g.textH,
-      textLarge ? t('settings.text_large') : t('settings.text_normal'),
-      { accent: textLarge ? IRON_PALETTE.brass : '#8a8098', fontSize: uiSize(11) });
+      textLarge ? 'TEXT · LARGE' : 'TEXT · STD',
+      { accent: textLarge ? IRON_PALETTE.brass : '#8a8098', fontSize: uiSize(10) });
 
     const premium = this.meta?.isPremium?.() || this.state.state.meta?.premiumUnlocked;
     drawIronActionButton(r, g.restoreX, g.restoreY, g.restoreW, g.restoreH,
@@ -997,13 +1123,9 @@ export class TitleScreen {
       });
     }
 
-    r.ctx.save();
-    r.ctx.shadowColor = IRON_PALETTE.brass;
-    r.ctx.shadowBlur = 8 + Math.sin(this._t * 2.2) * 3;
     drawInsetCard(r.ctx, g.ratingX, g.ratingY, g.ratingW, g.ratingH, {
       borderColor: IRON_PALETTE.brass
     });
-    r.ctx.restore();
     r.drawText('★  ★  ★  ★  ★', cx, g.ratingY + (IS_LANDSCAPE ? 18 : 30), {
       size: uiSize(IS_LANDSCAPE ? 20 : 26), bold: true, align: 'center',
       family: FONT_DISPLAY, color: BRASS_HI
@@ -1018,10 +1140,143 @@ export class TitleScreen {
         ? IRON_PALETTE.ember : IRON_PALETTE.boneDim
     });
 
-    drawIronActionButton(r, g.rateX, g.rateY, g.rateW, g.rateH, t('about.rate'), {
+    const halfGap = 10;
+    const halfBtnW = Math.floor((g.rateW - halfGap) / 2);
+    drawIronActionButton(r, g.rateX, g.rateY, halfBtnW, g.rateH, t('about.rate'), {
       accent: IRON_PALETTE.brass,
-      fontSize: uiSize(IS_LANDSCAPE ? 11 : 12)
+      fontSize: uiSize(IS_LANDSCAPE ? 9.5 : 10.5)
     });
+    drawIronActionButton(r, g.rateX + halfBtnW + halfGap, g.rateY, halfBtnW, g.rateH, 'SHARE', {
+      accent: IRON_PALETTE.brass,
+      fontSize: uiSize(IS_LANDSCAPE ? 9.5 : 10.5)
+    });
+    this._renderModalCloseButton(r, g.closeY);
+  }
+
+  async _shareGame() {
+    const shareText = `Explore 100 dark-fantasy floors in ${APP_NAME}!`;
+    const shareUrl = 'https://play.google.com/store/apps/details?id=com.shadowdepths.game';
+    try {
+      if (typeof navigator !== 'undefined' && navigator.share) {
+        await navigator.share({ title: APP_NAME, text: shareText, url: shareUrl });
+        this._aboutFeedback = 'Thanks for sharing!';
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(`${shareText} ${shareUrl}`);
+        this._aboutFeedback = 'Store link copied!';
+      } else {
+        this._aboutFeedback = 'Share via Google Play';
+      }
+    } catch {
+      this._aboutFeedback = 'Share cancelled';
+    }
+    this._aboutFeedbackUntil = this._t + 2.5;
+  }
+
+  // --- Daily & Offline Rewards modal --------------------------------
+  _rewardsLayout() {
+    const canvasH = Layout.canvasH || CANVAS_HEIGHT;
+    const modalX = IS_LANDSCAPE ? 60 : 24;
+    const modalW = CANVAS_WIDTH - modalX * 2;
+    const modalH = IS_LANDSCAPE ? 416 : 592;
+    const modalY = Math.max(10, Math.round((canvasH - modalH) / 2));
+    const closeH = IS_LANDSCAPE ? 40 : 48;
+    const closeY = modalY + modalH - closeH - 14;
+    const dailyBtnY = modalY + (IS_LANDSCAPE ? 214 : 306);
+    const offlineCardY = dailyBtnY + (IS_LANDSCAPE ? 52 : 62);
+    const offlineBtnY = offlineCardY + (IS_LANDSCAPE ? 48 : 62);
+    return {
+      modalX, modalY, modalW, modalH, closeY,
+      dailyGridY: modalY + 74,
+      dailyBtn: { x: modalX + 24, y: dailyBtnY, w: modalW - 48, h: 44 },
+      offlineCardY,
+      offlineBtn: { x: modalX + 24, y: offlineBtnY, w: modalW - 48, h: 42 }
+    };
+  }
+
+  _renderRewards(r) {
+    const g = this._rewardsLayout();
+    const cx = CANVAS_WIDTH / 2;
+    this._renderIronModalChrome(r, g, 'VIGIL REWARDS', 'daily tribute & offline watchman cache');
+
+    const daily = this.meta?.nextDailyRewardInfo?.() || {
+      claimedToday: false, streak: 0, dayNumber: 1, coins: 15, schedule: [15, 25, 35, 50, 65, 80, 120]
+    };
+    const offline = this.meta?.pendingOfflineInfo?.() || { coins: 0, elapsedMs: 0, ready: false };
+
+    r.drawText(`7-DAY DESCENT STREAK  ·  DAY ${daily.dayNumber}`, cx, g.dailyGridY, {
+      size: uiSize(10.5), bold: true, align: 'center', family: FONT_DISPLAY, color: IRON_PALETTE.brass
+    });
+
+    // 7-day grid (4 top + 3 bottom centered)
+    const schedule = daily.schedule;
+    const cardGap = 8;
+    const cardW = Math.floor((g.modalW - 40 - cardGap * 3) / 4);
+    const cardH = IS_LANDSCAPE ? 54 : 84;
+    const row1Y = g.dailyGridY + 20;
+    const row2Y = row1Y + cardH + 8;
+
+    for (let i = 0; i < schedule.length; i++) {
+      const row = i < 4 ? 0 : 1;
+      const col = i < 4 ? i : i - 4;
+      const rowCount = row === 0 ? 4 : 3;
+      const rowTotalW = rowCount * cardW + (rowCount - 1) * cardGap;
+      const rx = g.modalX + (g.modalW - rowTotalW) / 2 + col * (cardW + cardGap);
+      const ry = row === 0 ? row1Y : row2Y;
+      const dayNum = i + 1;
+      const isCurrent = dayNum === daily.dayNumber;
+      const isDone = dayNum < daily.dayNumber || (isCurrent && daily.claimedToday);
+      drawInsetCard(r.ctx, rx, ry, cardW, cardH, {
+        borderColor: isCurrent && !daily.claimedToday ? BRASS_HI : isDone ? '#6ad07c' : IRON_PALETTE.plate2
+      });
+      r.drawText(`DAY ${dayNum}`, rx + cardW / 2, ry + 14, {
+        size: uiSize(8.5), bold: true, align: 'center', family: FONT_MONO,
+        color: isCurrent ? BRASS_HI : IRON_PALETTE.boneDim
+      });
+      r.drawText(isDone ? '✓' : `+${schedule[i]}`, rx + cardW / 2, ry + cardH * 0.56, {
+        size: uiSize(isDone ? 18 : 15), bold: true, align: 'center', baseline: 'middle',
+        family: FONT_MONO, color: isDone ? '#6ad07c' : BRASS_HI
+      });
+      if (!isDone) {
+        r.drawText('◈', rx + cardW / 2, ry + cardH - 12, {
+          size: uiSize(9), align: 'center', baseline: 'middle', family: FONT_DISPLAY, color: BRASS
+        });
+      }
+    }
+
+    drawIronActionButton(
+      r, g.dailyBtn.x, g.dailyBtn.y, g.dailyBtn.w, g.dailyBtn.h,
+      daily.claimedToday ? 'CLAIMED TODAY  ✓' : `CLAIM DAY ${daily.dayNumber} (+${daily.coins} ◈)`,
+      { accent: daily.claimedToday ? '#5a5568' : BRASS, disabled: daily.claimedToday, fontSize: uiSize(11) }
+    );
+
+    // Offline Watchman's Cache
+    drawInsetCard(r.ctx, g.modalX + 20, g.offlineCardY, g.modalW - 40, IS_LANDSCAPE ? 96 : 114, {
+      borderColor: offline.ready ? BRASS : IRON_PALETTE.plate2
+    });
+    r.drawText("WATCHMAN'S OFFLINE CACHE", cx, g.offlineCardY + 14, {
+      size: uiSize(10.5), bold: true, align: 'center', family: FONT_DISPLAY, color: IRON_PALETTE.brass
+    });
+    const mins = Math.floor((offline.elapsedMs || 0) / 60000);
+    const hrs = Math.floor(mins / 60);
+    const offlineDesc = offline.ready
+      ? `Away ${hrs > 0 ? `${hrs}h ${mins % 60}m` : `${mins}m`}  ·  +${offline.coins} coins gathered`
+      : 'Gathers 4 coins/hour while away (up to 12h · min 15m)';
+    r.drawText(offlineDesc, cx, g.offlineCardY + 36, {
+      size: uiSize(10), italic: true, align: 'center', family: FONT_BODY,
+      color: offline.ready ? IRON_PALETTE.bone : IRON_PALETTE.boneDim
+    });
+    drawIronActionButton(
+      r, g.offlineBtn.x, g.offlineBtn.y, g.offlineBtn.w, g.offlineBtn.h,
+      offline.ready ? `CLAIM CACHE (+${offline.coins} ◈)` : 'CACHE FILLING...',
+      { accent: offline.ready ? BRASS : '#5a5568', disabled: !offline.ready, fontSize: uiSize(11) }
+    );
+
+    if (this._shopFeedback && this._t < this._shopFeedbackUntil) {
+      r.drawText(this._shopFeedback, cx, g.closeY - 12, {
+        size: uiSize(10.5), bold: true, align: 'center', baseline: 'bottom',
+        family: FONT_MONO, color: '#ffe082'
+      });
+    }
     this._renderModalCloseButton(r, g.closeY);
   }
 
@@ -1523,6 +1778,10 @@ export class TitleScreen {
       const orient = this._settingsOrientationHitTest(x, y);
       if (orient) return orient === 'portrait' ? 300 : 301;
       const g = this._settingsGeometry();
+      if (x >= g.qualityX && x <= g.qualityX + g.qualityW
+          && y >= g.qualityY && y <= g.qualityY + g.qualityH) return 310;
+      if (x >= g.themeX && x <= g.themeX + g.themeW
+          && y >= g.themeY && y <= g.themeY + g.themeH) return 311;
       if (x >= g.analyticsX && x <= g.analyticsX + g.analyticsW
           && y >= g.analyticsY && y <= g.analyticsY + g.analyticsH) return 306;
       if (x >= g.motionX && x <= g.motionX + g.motionW
@@ -1537,10 +1796,22 @@ export class TitleScreen {
       if (TitleScreen._inside(x, y, closeRect)) return 99;
       return -1;
     }
+    if (this.modal === 'rewards') {
+      const g = this._rewardsLayout();
+      if (TitleScreen._inside(x, y, g.dailyBtn)) return 600;
+      if (TitleScreen._inside(x, y, g.offlineBtn)) return 601;
+      const closeRect = this._modalCloseRect(g.closeY);
+      if (TitleScreen._inside(x, y, closeRect)) return 99;
+      return -1;
+    }
     if (this.modal === 'about') {
       const g = this._aboutLayout();
-      const rateRect = { x: g.rateX, y: g.rateY, w: g.rateW, h: g.rateH };
+      const halfGap = 10;
+      const halfBtnW = Math.floor((g.rateW - halfGap) / 2);
+      const rateRect = { x: g.rateX, y: g.rateY, w: halfBtnW, h: g.rateH };
+      const shareRect = { x: g.rateX + halfBtnW + halfGap, y: g.rateY, w: halfBtnW, h: g.rateH };
       if (TitleScreen._inside(x, y, rateRect)) return 500;
+      if (TitleScreen._inside(x, y, shareRect)) return 501;
       const closeRect = this._modalCloseRect(g.closeY);
       if (TitleScreen._inside(x, y, closeRect)) return 99;
       return -1;
@@ -1595,14 +1866,10 @@ export class TitleScreen {
       return 98;
     }
 
-    // Menu rows
-    const rowH = LAYOUT.rowH;
-    const rowW = LAYOUT.rowW;
-    const bx = (CANVAS_WIDTH - rowW) / 2;
-    const menuItems = this._menuItems();
-    for (let i = 0; i < menuItems.length; i++) {
-      const by = LAYOUT.baseY + i * (rowH + LAYOUT.rowGap);
-      if (x >= bx && x <= bx + rowW && y >= by && y <= by + rowH) return i;
+    // Menu cards (unified portrait grid + landscape list hit-testing)
+    const rects = this._menuCardRects(this._menuItems());
+    for (const card of rects) {
+      if (TitleScreen._inside(x, y, card)) return card.index;
     }
     return -1;
   }
@@ -1650,8 +1917,6 @@ export class TitleScreen {
     grad.addColorStop(0.50,  BRASS_WHITE);
     grad.addColorStop(0.60,  BRASS_HI);
     grad.addColorStop(1,     BRASS_DARK);
-    ctx.shadowColor = 'rgba(212,172,108,0.45)';
-    ctx.shadowBlur = 14;
     ctx.fillStyle = grad;
     ctx.fillText(text, cx, y);
     ctx.restore();
@@ -1684,12 +1949,10 @@ export class TitleScreen {
     renderer.drawText('✶', cx + 16, y - 6,
       { size: 13, align: 'center', color: BRASS, family: FONT_DISPLAY, bold: true });
     ctx.globalAlpha = 1;
-    // Center diamond (rotated square with shadow glow)
+    // Center diamond (rotated square, zero shadowBlur)
     ctx.save();
     ctx.translate(cx, y);
     ctx.rotate(Math.PI / 4);
-    ctx.shadowColor = BRASS;
-    ctx.shadowBlur = 6;
     ctx.fillStyle = BRASS;
     ctx.fillRect(-3, -3, 6, 6);
     ctx.restore();
@@ -1700,10 +1963,11 @@ export class TitleScreen {
     const ctx = renderer.ctx;
     ctx.save();
     for (const p of this._particles) {
-      ctx.globalAlpha = p.alpha;
-      ctx.shadowColor = p.color;
-      ctx.shadowBlur = 4;
+      // Soft two-rect ember glow (zero shadowBlur — 20× faster on Android WebView).
       ctx.fillStyle = p.color;
+      ctx.globalAlpha = p.alpha * 0.28;
+      ctx.fillRect(p.x - 1.5, p.y - 1.5, p.size + 3, p.size + 3);
+      ctx.globalAlpha = p.alpha;
       ctx.fillRect(p.x, p.y, p.size, p.size);
     }
     ctx.restore();
@@ -1713,13 +1977,48 @@ export class TitleScreen {
     const ctx = renderer.ctx;
     const w = CANVAS_WIDTH;
     const h = CANVAS_HEIGHT;
+    const lightTheme = this.state?.state?.meta?.settings?.theme === 'parchment';
+    const cacheKey = `${w}x${h}|${lightTheme ? 'light' : 'dark'}`;
+    if (typeof document !== 'undefined') {
+      if (!this._backdropCache || this._backdropCache.key !== cacheKey) {
+        const cv = document.createElement('canvas');
+        cv.width = w;
+        cv.height = h;
+        const bctx = cv.getContext('2d');
+        if (bctx) {
+          const fakeR = {
+            ctx: bctx,
+            drawRect: (rx, ry, rw, rh, col) => { bctx.fillStyle = col; bctx.fillRect(rx, ry, rw, rh); },
+            drawStrokedRect: (rx, ry, rw, rh, col, lw = 1) => {
+              bctx.strokeStyle = col; bctx.lineWidth = lw;
+              bctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
+            }
+          };
+          this._paintStaticBackdrop(fakeR, w, h, lightTheme);
+        }
+        this._backdropCache = { key: cacheKey, canvas: cv };
+      }
+      ctx.drawImage(this._backdropCache.canvas, 0, 0, w, h);
+    } else {
+      this._paintStaticBackdrop(renderer, w, h, lightTheme);
+    }
+    this._renderAnimatedMuralFx(renderer);
+  }
+
+  _paintStaticBackdrop(renderer, w, h, lightTheme) {
+    const ctx = renderer.ctx;
     const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, '#221a2e');
-    grad.addColorStop(0.45, '#120e18');
-    grad.addColorStop(1, '#0a0810');
+    if (lightTheme) {
+      grad.addColorStop(0, '#3a3028');
+      grad.addColorStop(0.45, '#2b231d');
+      grad.addColorStop(1, '#1c1714');
+    } else {
+      grad.addColorStop(0, '#221a2e');
+      grad.addColorStop(0.45, '#120e18');
+      grad.addColorStop(1, '#0a0810');
+    }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
-    // Side pillars / arch hints.
     renderer.drawRect(0, 0, 28, h, '#0c0a12');
     renderer.drawRect(w - 28, 0, 28, h, '#0c0a12');
     for (let y = 22; y < h - 32; y += 42) {
@@ -1728,13 +2027,11 @@ export class TitleScreen {
     }
     renderer.drawRect(0, 0, w, 3, COLOR.goldDim);
     renderer.drawRect(0, h - 4, w, 4, '#1a1420');
-    // Soft vignette corners.
     ctx.save();
     ctx.globalAlpha = 0.35;
     renderer.drawRect(0, 0, w, 48, '#000');
     renderer.drawRect(0, h - 56, w, 56, '#000');
     ctx.restore();
-    // Center glow behind logo.
     ctx.save();
     ctx.globalAlpha = 0.12;
     const cx = w / 2;
@@ -1744,8 +2041,34 @@ export class TitleScreen {
     ctx.fillStyle = rg;
     ctx.fillRect(0, 0, w, h);
     ctx.restore();
-
     this._renderDepthMural(renderer);
+  }
+
+  _renderAnimatedMuralFx(renderer) {
+    const ctx = renderer.ctx;
+    const w = CANVAS_WIDTH;
+    const h = CANVAS_HEIGHT;
+    const t = this._t;
+    ctx.save();
+    ctx.globalAlpha = IS_LANDSCAPE ? 0.08 : 0.16;
+    for (let i = 0; i < 5; i++) {
+      const mistW = 96 + i * 28;
+      const mx = ((t * (10 + i * 3) + i * 91) % (w + mistW)) - mistW;
+      const my = h - 214 + i * 25 + Math.sin(t * 0.8 + i) * 4;
+      renderer.drawRect(mx, my, mistW, 2, i % 2 ? '#d4be7a28' : '#ffffff18');
+      renderer.drawRect(mx + 24, my + 8, mistW * 0.55, 1, '#6a608030');
+    }
+    ctx.globalAlpha = 0.44;
+    for (let i = 0; i < 9; i++) {
+      const sx = 62 + i * 44;
+      const sy = h - 86 - (i % 3) * 11;
+      const flicker = Math.sin(t * 7 + i) * 2;
+      renderer.drawRect(sx - 1, sy + 8, 2, 18, '#4a3424');
+      renderer.drawRect(sx - 3, sy + 5, 6, 4, '#2a1a14');
+      renderer.drawRect(sx - 1, sy + flicker, 2, 8, COLOR.goldHi);
+      renderer.drawRect(sx, sy + 5 + flicker, 1, 4, '#e85a4a');
+    }
+    ctx.restore();
   }
 
   _renderDepthMural(renderer) {
@@ -1799,29 +2122,6 @@ export class TitleScreen {
       const stepY = doorY + doorH - 12 + i * 18;
       renderer.drawRect(cx - stepW / 2, stepY, stepW, 4, i % 2 ? '#1a1220' : '#2a2030');
       renderer.drawRect(cx - stepW / 2, stepY + 4, stepW, 1, '#5a4830');
-    }
-
-    // Low mist drifting across the empty lower viewport.
-    ctx.globalAlpha = IS_LANDSCAPE ? 0.08 : 0.16;
-    const t = this._t;
-    for (let i = 0; i < 5; i++) {
-      const mistW = 96 + i * 28;
-      const mx = ((t * (10 + i * 3) + i * 91) % (w + mistW)) - mistW;
-      const my = h - 214 + i * 25 + Math.sin(t * 0.8 + i) * 4;
-      renderer.drawRect(mx, my, mistW, 2, i % 2 ? '#d4be7a28' : '#ffffff18');
-      renderer.drawRect(mx + 24, my + 8, mistW * 0.55, 1, '#6a608030');
-    }
-
-    // Foreground candle sparks.
-    ctx.globalAlpha = 0.44;
-    for (let i = 0; i < 9; i++) {
-      const sx = 62 + i * 44;
-      const sy = h - 86 - (i % 3) * 11;
-      const flicker = Math.sin(t * 7 + i) * 2;
-      renderer.drawRect(sx - 1, sy + 8, 2, 18, '#4a3424');
-      renderer.drawRect(sx - 3, sy + 5, 6, 4, '#2a1a14');
-      renderer.drawRect(sx - 1, sy + flicker, 2, 8, COLOR.goldHi);
-      renderer.drawRect(sx, sy + 5 + flicker, 1, 4, '#e85a4a');
     }
     ctx.restore();
   }

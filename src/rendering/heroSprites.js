@@ -344,9 +344,9 @@ export const HERO_DEFS = {
     grid: HOLLOW, pal: PAL_HOLLOW,
     name: 'The Hollow Crusader',
     subtitle: 'His name dropped off somewhere on floor IV.',
-    tags: ['Broken helm', 'Tattered cloak', 'One eye'],
+    tags: ['Broken helm', 'Tattered cloak', 'Shattered visor'],
     role: 'Bruiser',
-    stats: { hp: 26, atk: 5, def: 3, dex: 1, torchRadius: 4 }
+    stats: { hp: 26, atk: 5, def: 3, dex: 1, torchRadius: 5 }
   },
   inquisitor: {
     kind: 'inquisitor',
@@ -362,9 +362,9 @@ export const HERO_DEFS = {
     grid: REAVER, pal: PAL_REAVER,
     name: 'The Bone Reaver',
     subtitle: 'Wears what is left of better men.',
-    tags: ['Skull mask', 'Bone pauldrons', 'Blood pact'],
+    tags: ['Bone helm', 'Spiked pauldrons', 'Iron oath'],
     role: 'Bruiser',
-    stats: { hp: 30, atk: 5, def: 3, dex: 3, torchRadius: 3 }
+    stats: { hp: 30, atk: 5, def: 3, dex: 3, torchRadius: 5 }
   },
   pilgrim: {
     kind: 'pilgrim',
@@ -380,9 +380,9 @@ export const HERO_DEFS = {
     grid: WARDEN, pal: PAL_WARDEN,
     name: 'The Tower Warden',
     subtitle: 'They built the gate. He stayed when the gate failed.',
-    tags: ['Tower shield', 'Heavy plate', 'Slow but unbroken'],
+    tags: ['Tower shield', 'Heavy plate', 'Unbroken'],
     role: 'Tank',
-    stats: { hp: 40, atk: 3, def: 7, dex: 1, torchRadius: 4 }
+    stats: { hp: 40, atk: 3, def: 7, dex: 1, torchRadius: 5 }
   },
   bladedancer: {
     kind: 'bladedancer',

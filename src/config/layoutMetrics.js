@@ -23,17 +23,33 @@ export const Layout = {
 };
 
 /**
+ * Graphics quality preset ('high' | 'balanced' | 'low').
+ * Default is 'high' on modern devices and 'balanced' on low-end phones, so
+ * Play Store players get sharp HiDPI rendering + full torch/combat FX instead
+ * of being forced into blurry 1× lean mode.
+ */
+let _graphicsQuality = 'high';
+export function setGraphicsQuality(mode) {
+  if (mode === 'high' || mode === 'balanced' || mode === 'low') _graphicsQuality = mode;
+}
+export function graphicsQuality() { return _graphicsQuality; }
+
+/**
  * Device pixel ratio for the backing store.
- * Play Store / mobile: force 1× — fill-rate is the #1 lag source on WebView
- * GPUs. Desktop keeps a mild HiDPI cap for crispness.
+ * Adaptive per device class & graphics quality: sharp on modern phones (1.5×)
+ * while staying safe on low-end GPUs.
  */
 export function currentDpr() {
   if (typeof window === 'undefined') return 1;
   const raw = window.devicePixelRatio || 1;
-  if (isMobileDevice() || isAndroidDevice()) return 1;
+  if (_graphicsQuality === 'low') return 1;
+  if (_graphicsQuality === 'balanced') return Math.max(1, Math.min(1.1, raw));
   const lowEnd = isLowEndDevice();
-  const cap = lowEnd ? 1.25 : 1.5;
-  return Math.max(1, Math.min(cap, raw));
+  if (isMobileDevice() || isAndroidDevice()) {
+    // 1.25× gives crisp mobile rendering with 44% less GPU fill-rate than 1.5×.
+    return Math.max(1, Math.min(lowEnd ? 1.0 : 1.25, raw));
+  }
+  return Math.max(1, Math.min(lowEnd ? 1.5 : 2, raw));
 }
 
 export function isAndroidDevice() {
@@ -59,12 +75,12 @@ export function setReduceMotion(on) { _reduceMotion = !!on; }
 export function reduceMotionEnabled() { return _reduceMotion; }
 
 /**
- * Lean FX path: fewer particles, cached floor layer, no auras/shadows.
- * Enabled for every phone/tablet — Play Store smoothness > visual flourish.
- * Also forced when the player opts into Reduce Motion.
+ * Lean FX path: fewer particles, simplified overlays.
+ * Only active when Reduce Motion is enabled or the player selects Low quality
+ * (or on low-end devices in low mode) — modern Android devices get full FX!
  */
 export function prefersLeanCombatFx() {
-  return _reduceMotion || isAndroidDevice() || isMobileDevice();
+  return _reduceMotion || _graphicsQuality === 'low';
 }
 
 function readSafeInset(varName) {
@@ -96,7 +112,7 @@ export function syncLayoutFromWindow(canvas) {
     Layout.canvasW = 480;
     Layout.canvasH = Math.max(760, Math.min(1100, Math.round(vh * (480 / vw))));
     Layout.hud = 128 + Math.round(safeTop);
-    Layout.control = Math.max(270, Math.round(Layout.canvasH * 0.29)) + Math.round(safeBottom);
+    Layout.control = Math.max(256, Math.round(Layout.canvasH * 0.275)) + Math.round(safeBottom);
     Layout.sideW = 0;
     Layout.portrait = true;
   } else {

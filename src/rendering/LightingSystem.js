@@ -41,10 +41,14 @@ export class LightingSystem {
     if (floor._visibilityKey === key) return;
 
     floor.clearVisibility();
+    let newlyExplored = false;
 
     // Origin tile is always visible.
     const origin = floor.tileAt(from.x, from.y);
-    if (origin) { origin.visible = true; origin.explored = true; }
+    if (origin) {
+      origin.visible = true;
+      if (!origin.explored) { origin.explored = true; newlyExplored = true; }
+    }
 
     const r2 = r * r;
     for (let dy = -r; dy <= r; dy++) {
@@ -57,11 +61,12 @@ export class LightingSystem {
         if (this._lineClear(floor, from.x, from.y, tx, ty)) {
           const t = floor.tiles[ty][tx];
           t.visible = true;
-          t.explored = true;
+          if (!t.explored) { t.explored = true; newlyExplored = true; }
         }
       }
     }
     floor._visibilityKey = key;
+    if (newlyExplored) floor.exploredRevision = (floor.exploredRevision || 0) + 1;
     floor.touchVisibility?.();
   }
 

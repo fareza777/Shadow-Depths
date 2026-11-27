@@ -16,10 +16,6 @@ const BRASS = '#d4ac6c';
 const BRASS_HI = '#f1d49a';
 const BRASS_WHITE = '#fff5d0';
 
-function hudNow() {
-  return (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
-}
-
 const TOP_PAD = 10;
 
 export class HUD {
@@ -35,8 +31,13 @@ export class HUD {
   render(renderer, ctx) {
     const { player, floor, floorIndex, totalFloors, mode, suppressMessages } = ctx;
     const topKey = HUD._topStripCacheKey(player, floor, floorIndex, totalFloors, mode);
-    if (topKey && typeof renderer.drawCachedScreenRegion === 'function') {
-      renderer.drawCachedScreenRegion(topKey, { x: 0, y: 0, w: Layout.canvasW, h: Layout.hud }, () => {
+    const rect = { x: 0, y: 0, w: Layout.canvasW, h: Layout.hud };
+    if (topKey && typeof renderer.drawCachedScreenRegionOnce === 'function') {
+      renderer.drawCachedScreenRegionOnce('hud-top', topKey, rect, () => {
+        this._drawTopStrip(renderer, player, floor, floorIndex, totalFloors, mode);
+      });
+    } else if (topKey && typeof renderer.drawCachedScreenRegion === 'function') {
+      renderer.drawCachedScreenRegion(topKey, rect, () => {
         this._drawTopStrip(renderer, player, floor, floorIndex, totalFloors, mode);
       });
     } else {
@@ -136,7 +137,7 @@ export class HUD {
       this._drawDepthMeter(r, floorIndex, totalFloors);
     }
 
-    const chipY = TOP_PAD + 110;
+    const chipY = TOP_PAD + 95;
     const chipH = 15;
     let chipX = 8;
     if (floor && (floorIndex + 1) % 20 === 0) {
@@ -248,15 +249,14 @@ export class HUD {
   _drawFloorBanner(r, name, floorIndex, totalFloors, daily = false, floorType = null) {
     const ctx = r.ctx;
     const x = 8;
-    const y = TOP_PAD + 58;
+    const y = TOP_PAD + 54;
     const w = Layout.canvasW - 32;
     const tag = floorType === 'rest'  ? '✜ REST'
               : floorType === 'forge' ? '⚒ FORGE'
               : floorType === 'vault' ? '◈ VAULT'
               : '';
     const badgeRow = daily || tag;
-    const h = badgeRow ? 50 : 42;
-    const t = hudNow();
+    const h = badgeRow ? 40 : 35;
     const cx = Layout.canvasW / 2;
     const upper = name.toUpperCase();
 
@@ -270,10 +270,10 @@ export class HUD {
     ctx.fillStyle = g;
     ctx.fillRect(x, y, w, h);
 
-    const labelY = y + 14;
-    const floorSubY = badgeRow ? y + 25 : y + 27;
-    const pipeBot = badgeRow ? y + 32 : y + h - 5;
-    const badgeSubY = y + 40;
+    const labelY = y + 12;
+    const floorSubY = badgeRow ? y + 23 : y + 25;
+    const pipeBot = badgeRow ? y + 29 : y + h - 3;
+    const badgeSubY = y + 35;
 
     const drawBrassPipe = (py) => {
       const lg = ctx.createLinearGradient(x, py, x + w, py);
@@ -286,11 +286,7 @@ export class HUD {
       ctx.fillRect(x, py, w, 1);
       for (const sx of [x + 6, x + w - 6]) {
         const sy = py - 2;
-        const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, 2);
-        sg.addColorStop(0, BRASS_HI);
-        sg.addColorStop(0.6, BRASS_DARK);
-        sg.addColorStop(1, IRON.ink);
-        ctx.fillStyle = sg;
+        ctx.fillStyle = BRASS_HI;
         ctx.beginPath();
         ctx.arc(sx, sy, 2, 0, Math.PI * 2);
         ctx.fill();
@@ -298,22 +294,7 @@ export class HUD {
     };
     drawBrassPipe(pipeBot);
 
-    // Gilt sweep — soft band moves across, scoped to plate by clip.
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(x, y + 2, w, (badgeRow ? badgeSubY + 6 : pipeBot) - y - 4);
-    ctx.clip();
-    const sweepPhase = ((t * 0.22) % 1);
-    const sweepX = x - w * 0.4 + sweepPhase * w * 1.8;
-    const sweepG = ctx.createLinearGradient(sweepX, 0, sweepX + w * 0.45, 0);
-    sweepG.addColorStop(0,    'rgba(212,172,108,0)');
-    sweepG.addColorStop(0.5,  'rgba(212,172,108,0.10)');
-    sweepG.addColorStop(1,    'rgba(212,172,108,0)');
-    ctx.fillStyle = sweepG;
-    ctx.fillRect(x, y, w, h);
-    ctx.restore();
-
-    // Floor name with brass-shimmer gradient.
+    // Floor name with crisp static brass gradient (baked once into hud-top cache).
     ctx.font = `bold ${uiSize(13)}px ${FONT_DISPLAY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -321,13 +302,11 @@ export class HUD {
     ctx.fillStyle = IRON.ink;
     ctx.fillText(upper, cx + 1, labelY + 1);
     const tw = ctx.measureText(upper).width;
-    const phase = (t * 0.18) % 1;
-    const gx = cx - tw / 2 - tw * 0.3 + phase * tw * 1.6;
-    const tg = ctx.createLinearGradient(gx, 0, gx + tw * 0.6, 0);
+    const tg = ctx.createLinearGradient(cx - tw / 2, 0, cx + tw / 2, 0);
     tg.addColorStop(0,    BRASS_DARK);
-    tg.addColorStop(0.4,  BRASS_HI);
+    tg.addColorStop(0.35, BRASS_HI);
     tg.addColorStop(0.5,  BRASS_WHITE);
-    tg.addColorStop(0.6,  BRASS_HI);
+    tg.addColorStop(0.65, BRASS_HI);
     tg.addColorStop(1,    BRASS_DARK);
     ctx.fillStyle = tg;
     ctx.fillText(upper, cx, labelY);
@@ -352,7 +331,7 @@ export class HUD {
 
   _drawFloorChip(r, floor, floorIndex) {
     const special = floor?.definition?.specialEnemyId || '';
-    const y = TOP_PAD + 110;
+    const y = TOP_PAD + 95;
     const chipH = 15;
     if (!special) return;
     const boss = special.startsWith('boss_');
@@ -424,7 +403,7 @@ export class HUD {
     for (let i = 0; i < lines.length; i++) {
       ctx.save();
       ctx.globalAlpha = lines[i].alpha;
-      const isCombat = /hits|crit|damage|defeat|slain|miss/i.test(lines[i].text);
+      const isCombat = /\bhits?\b|crit|damage|defeat|slain|miss/i.test(lines[i].text);
       r.drawText(lines[i].text, 10, baseY + 4 + i * 18, {
         size: uiSize(13),
         color: lines[i].color,

@@ -26,16 +26,25 @@ export class Minimap {
     const { floor, player } = renderCtx;
     if (!floor) return;
     const slot = MobileControls.geometry.centerRect;
+    // Key on exploredRevision + renderRevision (NOT visibilityRevision) so
+    // walking inside already-explored rooms causes ZERO minimap FBO rebuilds.
     const terrainKey = [
       'minimap-terrain',
       slot.x, slot.y, slot.w, slot.h,
-      floor.seed, floor.index, floor.renderRevision || 0, floor.visibilityRevision || 0
+      floor.seed, floor.index, floor.renderRevision || 0, floor.exploredRevision || 0
     ].join('|');
 
-    // Region cache, not a full-canvas one: the minimap owns a small slot in
-    // the control band, so a whole-screen blit per frame is wasted fill-rate.
+    // Single-slot region cache: reuses ONE offscreen canvas for the minimap
+    // terrain so stepping never allocates fresh GPU textures.
+    const rect = { x: slot.x - 3, y: slot.y - 3, w: slot.w + 6, h: slot.h + 6 };
+    if (typeof renderer.drawCachedScreenRegionOnce === 'function') {
+      renderer.drawCachedScreenRegionOnce('minimap-terrain', terrainKey, rect, () => {
+        this._renderTerrain(renderer, renderCtx, slot);
+      });
+      this._renderActors(renderer, renderCtx, slot);
+      return;
+    }
     if (typeof renderer.drawCachedScreenRegion === 'function') {
-      const rect = { x: slot.x - 3, y: slot.y - 3, w: slot.w + 6, h: slot.h + 6 };
       renderer.drawCachedScreenRegion(terrainKey, rect, () => {
         this._renderTerrain(renderer, renderCtx, slot);
       });
@@ -54,18 +63,29 @@ export class Minimap {
     const innerH = slot.h - pad * 2;
     const headerH = uiSize(26);
     const mapTop = innerY + headerH + 3;
-    const mapH = Math.max(24, innerY + innerH - mapTop - 5);
+    const mapFrameX = innerX + 6;
+    const mapFrameY = mapTop - 3;
+    const mapFrameW = Math.max(24, innerW - 12);
+    const mapFrameH = Math.max(24, innerY + innerH - mapFrameY - 6);
+    const mapAreaX = mapFrameX + 5;
+    const mapAreaY = mapFrameY + 5;
+    const mapAreaW = Math.max(14, mapFrameW - 10);
+    const mapAreaH = Math.max(14, mapFrameH - 10);
     const bounds = this._exploredBounds(floor, player);
     const bw = bounds.x1 - bounds.x0 + 1;
     const bh = bounds.y1 - bounds.y0 + 1;
-    const sx = Math.floor(innerW / bw);
-    const sy = Math.floor(mapH / bh);
-    const px = Math.max(3, Math.min(9, sx, sy));
-    const w = bw * px;
-    const h = bh * px;
-    const x = innerX + (innerW - w) / 2;
-    const y = mapTop + (mapH - h) / 2;
-    return { pad, innerX, innerY, innerW, innerH, headerH, mapTop, mapH, bounds, px, w, h, x, y };
+    const sx = Math.floor(mapAreaW / bw);
+    const sy = Math.floor(mapAreaH / bh);
+    const px = Math.max(2, Math.min(8, sx, sy));
+    const w = Math.min(mapAreaW, bw * px);
+    const h = Math.min(mapAreaH, bh * px);
+    const x = Math.round(mapAreaX + (mapAreaW - w) / 2);
+    const y = Math.round(mapAreaY + (mapAreaH - h) / 2);
+    return {
+      pad, innerX, innerY, innerW, innerH, headerH, mapTop,
+      mapFrameX, mapFrameY, mapFrameW, mapFrameH,
+      bounds, px, w, h, x, y
+    };
   }
 
   _renderTerrain(renderer, renderCtx, slot) {
@@ -74,27 +94,21 @@ export class Minimap {
     this._lastLayout = L;
     this._drawMapFrame(renderer, slot);
 
-    const mapFrameX = L.innerX + 6;
-    const mapFrameY = L.mapTop - 3;
-    const mapFrameW = L.innerW - 12;
-    const mapFrameH = L.innerY + L.innerH - mapFrameY - 6;
-    renderer.drawRect(mapFrameX, mapFrameY, mapFrameW, mapFrameH, '#030206');
-    renderer.drawStrokedRect(mapFrameX, mapFrameY, mapFrameW, mapFrameH, IRON.brassDark, 1);
-    renderer.drawStrokedRect(mapFrameX + 3, mapFrameY + 3, mapFrameW - 6, mapFrameH - 6, '#4a4258', 1);
+    renderer.drawRect(L.mapFrameX, L.mapFrameY, L.mapFrameW, L.mapFrameH, '#030206');
+    renderer.drawStrokedRect(L.mapFrameX, L.mapFrameY, L.mapFrameW, L.mapFrameH, IRON.brassDark, 1);
+    renderer.drawStrokedRect(L.mapFrameX + 3, L.mapFrameY + 3, L.mapFrameW - 6, L.mapFrameH - 6, '#4a4258', 1);
     renderer.drawRect(L.x, L.y, L.w, L.h, '#09070d');
 
-    const wallLit = floor.definition?.wallPalette?.[0] || '#5a5060';
-    const wallDim = floor.definition?.wallPalette?.[1] || '#2a2530';
-    const floorLit = floor.definition?.floorPalette?.[0] || '#4a4350';
-    const floorDim = floor.definition?.floorPalette?.[1] || '#22202a';
+    const wallColor = floor.definition?.wallPalette?.[0] || '#5a5060';
+    const floorColor = floor.definition?.floorPalette?.[1] || '#2d2836';
 
     for (let ty = L.bounds.y0; ty <= L.bounds.y1; ty++) {
       for (let tx = L.bounds.x0; tx <= L.bounds.x1; tx++) {
         const t = floor.tiles[ty][tx];
         if (!t.explored) continue;
         let color;
-        if (t.type === TILE.WALL) color = t.visible ? wallLit : wallDim;
-        else if (t.type === TILE.FLOOR) color = t.visible ? floorLit : floorDim;
+        if (t.type === TILE.WALL) color = wallColor;
+        else if (t.type === TILE.FLOOR) color = floorColor;
         else if (t.type === TILE.STAIRS_DOWN) color = COLOR.stairs;
         else if (t.type === TILE.STAIRS_UP) color = '#a09060';
         else if (t.type === TILE.DOOR) color = COLOR.door;
@@ -152,8 +166,8 @@ export class Minimap {
 
   _exploredBounds(floor, player) {
     const rev = floor.renderRevision || 0;
-    const vis = floor.visibilityRevision || 0;
-    const cacheKey = `${floor.seed}|${floor.index}|${rev}|${vis}`;
+    const exp = floor.exploredRevision || 0;
+    const cacheKey = `${floor.seed}|${floor.index}|${rev}|${exp}`;
     if (this._boundsCache?.key === cacheKey) {
       const b = { ...this._boundsCache.bounds };
       if (player) {

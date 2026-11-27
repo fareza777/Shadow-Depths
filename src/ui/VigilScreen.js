@@ -213,8 +213,6 @@ export class VigilScreen {
     ctx.fillStyle = IRON_PALETTE.bone;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.shadowColor = IRON_PALETTE.brass + '55';
-    ctx.shadowBlur = 16;
     drawFittedSpacedText(ctx, VigilScreen._heroDisplayName(p),
       CANVAS_WIDTH / 2, 110, CANVAS_WIDTH - 40, 8);
     ctx.restore();
@@ -255,10 +253,11 @@ export class VigilScreen {
     pg.addColorStop(1, IRON_PALETTE.ink);
     ctx.fillStyle = pg;
     ctx.fillRect(px, py, portraitSize, portraitSize);
-    // Inner glow.
+    // Brass portrait border (zero shadowBlur).
     ctx.save();
-    ctx.shadowColor = IRON_PALETTE.brass + '55';
-    ctx.shadowBlur = 14;
+    ctx.strokeStyle = IRON_PALETTE.brass + '44';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(px - 1, py - 1, portraitSize + 2, portraitSize + 2);
     ctx.strokeStyle = IRON_PALETTE.brass;
     ctx.lineWidth = 2;
     ctx.strokeRect(px + 1, py + 1, portraitSize - 2, portraitSize - 2);

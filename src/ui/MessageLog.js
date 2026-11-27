@@ -31,15 +31,17 @@ export class MessageLog {
         this.push(`${nameOf(attacker)} missed ${nameOf(target)}.`, COLOR.textMuted);
         return;
       }
-      const verb = isRangedWeaponMelee ? 'bash'
-        : isCrit ? 'CRIT!' : 'hits';
+      const isPlayer = attacker?.kind === 'player';
+      const verb = isRangedWeaponMelee ? (isPlayer ? 'bash' : 'bashes')
+        : isCrit ? 'CRIT!' : (isPlayer ? 'hit' : 'hits');
       this.push(`${nameOf(attacker)} ${verb} ${nameOf(target)} for ${damage}.`,
         isCrit ? COLOR.textCrit : COLOR.textPrimary);
     });
 
     this.bus.on('entity:healed', ({ entity, amount }) => {
       if (amount <= 0) return;
-      this.push(`${nameOf(entity)} heals +${amount}.`, COLOR.textHeal);
+      const verb = entity?.kind === 'player' ? 'heal' : 'heals';
+      this.push(`${nameOf(entity)} ${verb} +${amount}.`, COLOR.textHeal);
     });
 
     this.bus.on('entity:died', ({ entity, killer }) => {

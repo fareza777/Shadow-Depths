@@ -17,18 +17,16 @@ import { buildDungeonTileSprites } from './dungeonTiles.js';
 import {
   buildPlayerSprites,
   HERO_ARMOR, HERO_ARMOR_HI, HERO_BELT, HERO_CAPE, HERO_CAPE_HI,
-  HERO_EMBLEM, HERO_EYE, HERO_HELMET, HERO_HELM_HI, HERO_PAULDRON, HERO_VISOR
+  HERO_EMBLEM, HERO_HELMET, HERO_HELM_HI, HERO_PAULDRON, HERO_VISOR
 } from './playerSprites.js';
 import { buildEnemySprites } from './enemySprites.js';
 import { drawDetailedEnemySprite } from './enemySpritesDetailed.js';
-import { drawVectorEnemy, preloadVectorEnemies } from './enemySpritesVector.jsx';
+import { drawVectorEnemy } from './enemySpritesVector.jsx';
 import { drawDetailedItemSprite } from './itemSpritesDetailed.js';
-import { drawVectorItem, preloadItemArt, hasItemArt } from './itemArtVector.jsx';
+import { drawVectorItem, hasItemArt } from './itemArtVector.jsx';
 import { drawVectorHero, preloadHeroArt } from './heroArtVector.jsx';
 import { preloadChestArt } from './dungeonChestsVector.jsx';
-import { preloadDecorXArt } from './dungeonDecorExtVector.jsx';
-import { preloadFurnishingArt } from './furnishingArtVector.jsx';
-import { drawVectorMaterial, preloadMaterialArt } from './forgeMaterialsVector.jsx';
+import { drawVectorMaterial } from './forgeMaterialsVector.jsx';
 import { preloadStairArt } from './dungeonStairsVector.jsx';
 import { HERO_ORDER, drawHeroSprite, drawHeroEquipment } from './heroSprites.js';
 import { paintWeaponAffix } from './weaponComposer.js';
@@ -128,14 +126,9 @@ const PROCEDURAL_SPRITES = {
       [21,  6, 22,  2, HERO_HELM_HI], // helm highlight
       [22, 14, 20,  3, HERO_HELM_HI],
 
-      // Visor band
+      // Closed dark visor band (faceless helmet silhouette)
       [22, 17, 20,  6, HERO_VISOR],
-
-      // Glowing red eyes — bigger, more menacing
-      [26, 19,  3,  3, HERO_EYE],
-      [35, 19,  3,  3, HERO_EYE],
-      [27, 20,  1,  1, '#ffffff'], // eye sparkle
-      [36, 20,  1,  1, '#ffffff'],
+      [25, 19, 14,  2, '#0b090f'],
 
       // Chin / lower jaw guard
       [24, 23, 16,  3, HERO_HELMET],
@@ -305,15 +298,11 @@ export class SpriteRegistry {
       ...buildDungeonTileSprites(),
       ...HERO_SPRITES
     };
-    // Warm the vector sprite engines so they're decoded before they're first
-    // needed (each falls back to its legacy sprite until ready).
-    preloadVectorEnemies();
-    preloadItemArt();
+    // Preload only the tiny always-visible sets (8 heroes + chests + stairs).
+    // Enemies, items, materials, and room decor decode lazily on first draw so
+    // Android WebView boot/title never stalls decoding 250+ SVGs at once.
     preloadHeroArt();
     preloadChestArt();
-    preloadDecorXArt();
-    preloadFurnishingArt();
-    preloadMaterialArt();
     preloadStairArt();
   }
 

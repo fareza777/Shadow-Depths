@@ -40,67 +40,105 @@ export class QuickUseBar {
     const LAYOUT = getQuickUseLayout();
     const slots = findQuickUseSlots(player.inventory);
     const inv = player.inventory;
-    const ctx = renderer.ctx;
+    const pickAvail = !!this._ctx?.pickAvailable;
+    const quickLabelY = LAYOUT.bandTop != null ? LAYOUT.bandTop + 5 : LAYOUT.quickY - 13;
 
-    const quickLabelY = LAYOUT.bandTop != null ? LAYOUT.bandTop + 8 : LAYOUT.quickY - 12;
-    renderer.drawText('QUICK', LAYOUT.quickX + LAYOUT.quickRowW / 2, quickLabelY, {
-      size: uiSize(9), align: 'center', baseline: 'top',
-      family: FONT_DISPLAY, color: IRON.brass
-    });
-
-    // 1) Render quick slots as iron plates.
+    // Compact cache key for the quick-use row (never invalidated by button press flash).
+    const slotSig = [];
     for (let qi = 0; qi < QUICK_SLOT_COUNT; qi++) {
-      const rect = LAYOUT.quickRects[qi];
       const invIdx = slots[qi];
       const item = invIdx >= 0 ? inv.getSlot(invIdx) : null;
-      const filled = !!item;
-      const pressed = this._pressed === qi;
-      drawIronPlate(ctx, rect.x, rect.y, rect.w, rect.h, {
-        pressed,
-        glow: filled ? `${IRON.ember}55` : null,
-        rivets: true
-      });
-      if (!filled) {
-        ctx.save();
-        ctx.globalAlpha = 0.55;
-        ctx.fillStyle = '#0a0810';
-        ctx.fillRect(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2);
-        ctx.restore();
-      }
+      slotSig.push(item ? `${item.id}:${item.count || 1}` : '-');
+    }
+    const allRects = [...LAYOUT.quickRects, ...LAYOUT.actionRects];
+    let minX = LAYOUT.quickX, minY = quickLabelY - 2, maxX = LAYOUT.quickX + LAYOUT.quickRowW, maxY = quickLabelY + 14;
+    for (const rc of allRects) {
+      if (rc.x < minX) minX = rc.x;
+      if (rc.y < minY) minY = rc.y;
+      if (rc.x + rc.w > maxX) maxX = rc.x + rc.w;
+      if (rc.y + rc.h > maxY) maxY = rc.y + rc.h;
+    }
+    const regionRect = { x: minX - 2, y: minY - 2, w: maxX - minX + 4, h: maxY - minY + 4 };
+    const cacheKey = `${slotSig.join(',')}|${pickAvail ? 1 : 0}|${regionRect.x},${regionRect.y},${regionRect.w},${regionRect.h}`;
 
-      // Engraved slot number in corner.
-      renderer.drawText(String(qi + 1), rect.x + 6, rect.y + 5, {
-        size: uiSize(9), family: FONT_MONO, color: IRON.brass
+    const paintRow = () => {
+      const ctx = renderer.ctx;
+      renderer.drawText('QUICK', LAYOUT.quickX + LAYOUT.quickRowW / 2, quickLabelY, {
+        size: uiSize(8), align: 'center', baseline: 'top',
+        family: FONT_DISPLAY, color: IRON.brass
       });
 
-      // Icon centered (if filled).
-      if (filled && renderer.sprites) {
-        const pad = 10;
-        const icon = rect.w - pad * 2;
-        renderer.sprites.draw(item.spriteKey, ctx, rect.x + pad, rect.y + pad,
-          { size: icon });
-        // Count badge bottom-right.
-        if (item.stackable && item.count > 1) {
+      // 1) Render quick slots as iron plates.
+      for (let qi = 0; qi < QUICK_SLOT_COUNT; qi++) {
+        const rect = LAYOUT.quickRects[qi];
+        const invIdx = slots[qi];
+        const item = invIdx >= 0 ? inv.getSlot(invIdx) : null;
+        const filled = !!item;
+        drawIronPlate(ctx, rect.x, rect.y, rect.w, rect.h, {
+          pressed: false,
+          glow: filled ? `${IRON.ember}55` : null,
+          rivets: true
+        });
+        if (!filled) {
           ctx.save();
-          ctx.shadowColor = IRON.ink;
-          ctx.shadowBlur = 0;
-          ctx.shadowOffsetY = 1;
-          renderer.drawText(`×${item.count}`, rect.x + rect.w - 4, rect.y + rect.h - 4, {
-            size: uiSize(10), bold: true, align: 'right', baseline: 'bottom',
-            family: FONT_MONO, color: IRON.bone
-          });
+          ctx.globalAlpha = 0.55;
+          ctx.fillStyle = '#0a0810';
+          ctx.fillRect(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2);
           ctx.restore();
         }
-      } else {
-        renderer.drawText('—', rect.x + rect.w / 2, rect.y + rect.h / 2, {
-          size: uiSize(14), align: 'center', baseline: 'middle',
-          family: 'serif', color: IRON.boneDim
+
+        // Engraved slot number in corner.
+        renderer.drawText(String(qi + 1), rect.x + 6, rect.y + 5, {
+          size: uiSize(9), family: FONT_MONO, color: IRON.brass
         });
+
+        // Icon centered (if filled).
+        if (filled && renderer.sprites) {
+          const pad = 10;
+          const icon = rect.w - pad * 2;
+          renderer.sprites.draw(item.spriteKey, ctx, rect.x + pad, rect.y + pad,
+            { size: icon });
+          // Count badge bottom-right.
+          if (item.stackable && item.count > 1) {
+            renderer.drawText(`×${item.count}`, rect.x + rect.w - 4, rect.y + rect.h - 4, {
+              size: uiSize(10), bold: true, align: 'right', baseline: 'bottom',
+              family: FONT_MONO, color: IRON.bone, engraved: true
+            });
+          }
+        } else {
+          renderer.drawText('—', rect.x + rect.w / 2, rect.y + rect.h / 2, {
+            size: uiSize(14), align: 'center', baseline: 'middle',
+            family: 'serif', color: IRON.boneDim
+          });
+        }
       }
+
+      // 2) Render nav buttons (HERO / BAG / PICK).
+      this._renderNavButtons(renderer, LAYOUT);
+    };
+
+    if (typeof renderer.drawCachedScreenRegionOnce === 'function') {
+      renderer.drawCachedScreenRegionOnce('quick-use', cacheKey, regionRect, paintRow);
+    } else {
+      paintRow();
     }
 
-    // 2) Render nav buttons (HERO / BAG / PICK).
-    this._renderNavButtons(renderer, LAYOUT);
+    // Lightweight press highlight overlay (zero cache rebuild on tap).
+    if (this._pressed >= 0) {
+      const targetRect = this._pressed < QUICK_SLOT_COUNT
+        ? LAYOUT.quickRects[this._pressed]
+        : LAYOUT.actionRects[this._pressed - QUICK_SLOT_COUNT];
+      if (targetRect) {
+        const ctx = renderer.ctx;
+        ctx.save();
+        ctx.fillStyle = 'rgba(241, 212, 154, 0.22)';
+        ctx.fillRect(targetRect.x + 2, targetRect.y + 2, targetRect.w - 4, targetRect.h - 4);
+        ctx.strokeStyle = IRON.ember;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(targetRect.x + 1, targetRect.y + 1, targetRect.w - 2, targetRect.h - 2);
+        ctx.restore();
+      }
+    }
   }
 
   _renderNavButtons(r, LAYOUT) {
@@ -110,7 +148,7 @@ export class QuickUseBar {
       const rect = LAYOUT.actionRects[i];
       const isPick = rect.type === 'pickup';
       const available = isPick ? pickAvail : true;
-      const pressed = this._pressed === QUICK_SLOT_COUNT + i;
+      const pressed = false;
       const glow = available && isPick ? `${IRON.ember}66` : null;
       drawIronPlate(ctx, rect.x, rect.y, rect.w, rect.h, { pressed, glow });
       if (!available) {
@@ -137,16 +175,14 @@ export class QuickUseBar {
     const col = pressed ? IRON.brassHi : (available ? IRON.brass : IRON.boneDim);
     ctx.save();
     if (type === 'vigil') {
-      // Helmet glyph (HERO).
+      // Closed dark-visor helmet glyph (HERO — faceless silhouette).
       ctx.fillStyle = IRON.plate2;
-      ctx.fillRect(cx - 8, cy - 6, 16, 9);
+      ctx.fillRect(cx - 8, cy - 6, 16, 10);
       ctx.fillStyle = col;
       ctx.fillRect(cx - 6, cy - 8, 12, 3);
+      ctx.fillRect(cx - 1, cy - 7, 2, 11);
       ctx.fillStyle = IRON.ink;
-      ctx.fillRect(cx - 5, cy - 1, 10, 2);
-      ctx.fillStyle = IRON.ember;
-      ctx.fillRect(cx - 4, cy, 2, 2);
-      ctx.fillRect(cx + 2, cy, 2, 2);
+      ctx.fillRect(cx - 6, cy - 1, 12, 2.5);
     } else if (type === 'inventory') {
       // Pouch glyph (BAG).
       ctx.fillStyle = IRON.plate2;

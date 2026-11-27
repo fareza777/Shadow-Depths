@@ -447,7 +447,155 @@ export class GameScene {
     });
   }
 
-  update(_dt) { /* turn-based; no per-frame logic */ }
+  update(dt) {
+    if (!this._autoExplore || !this.floor || !this.player || this.player.isDead) return;
+    if (this.tutorial?.open || this.inventoryUI?.open || this.vigil?.open
+        || this.skillPicker?.open || this.skillsModal?.open || this.pause?.open
+        || this.crafting?.open || this.floorEvents?.open || this.paywall?.open) {
+      this._stopAutoExplore();
+      return;
+    }
+    this._autoExploreTimer = (this._autoExploreTimer || 0) + Math.min(dt || 0, 0.1);
+    if (this._autoExploreTimer < 0.095) return;
+    this._autoExploreTimer = 0;
+    this._stepAutoExplore();
+  }
+
+  _stopAutoExplore() {
+    this._autoExplore = false;
+    this._autoExploreTimer = 0;
+  }
+
+  _toggleAutoExplore() {
+    if (this._autoExplore) {
+      this._stopAutoExplore();
+      return;
+    }
+    if (this._hasVisibleEnemy()) {
+      this.bus.emit('floor:event', { message: 'Foe in sight — auto-explore halted.' });
+      return;
+    }
+    this._autoExplore = true;
+    this._autoExploreTimer = 0.095;
+    this._stepAutoExplore();
+  }
+
+  _hasVisibleEnemy() {
+    if (!this.floor) return false;
+    for (const e of this.floor.enemies()) {
+      if (e.isDead) continue;
+      const t = this.floor.tileAt(e.x, e.y);
+      if (t?.visible) return true;
+    }
+    return false;
+  }
+
+  _stepAutoExplore() {
+    if (!this.floor || !this.player || this.player.isDead) {
+      this._stopAutoExplore();
+      return;
+    }
+    if (this._hasVisibleEnemy()) {
+      this._stopAutoExplore();
+      return;
+    }
+    const step = this._findAutoExploreStep();
+    if (!step) {
+      this._stopAutoExplore();
+      this.bus.emit('floor:event', { message: 'Floor explored.' });
+      return;
+    }
+    const prevHp = this.player.stats.hp;
+    this._playerMove(step.dx, step.dy, { fromAutoExplore: true });
+    if (!this.player || this.player.isDead || this.player.stats.hp < prevHp) {
+      this._stopAutoExplore();
+      return;
+    }
+    if (this._hasVisibleEnemy()) {
+      this._stopAutoExplore();
+      return;
+    }
+    const itemsHere = this.floor.itemsAt?.(this.player.x, this.player.y) || [];
+    const tileHere = this.floor.tileAt?.(this.player.x, this.player.y);
+    const interactHere = findInteractTarget(this.floor, this.player.x, this.player.y);
+    if (itemsHere.length > 0 || interactHere || tileHere?.isStairsDown?.()) {
+      this._stopAutoExplore();
+    }
+  }
+
+  /** BFS for the first cardinal step toward the nearest unexplored frontier or stairs. */
+  _findAutoExploreStep() {
+    const startX = this.player.x;
+    const startY = this.player.y;
+    const w = this.floor.width;
+    const h = this.floor.height;
+    const visited = new Uint8Array(w * h);
+    const firstStep = new Int8Array(w * h * 2);
+    const qx = [];
+    const qy = [];
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    visited[startY * w + startX] = 1;
+    let stairsStep = null;
+
+    for (const [dx, dy] of dirs) {
+      const nx = startX + dx;
+      const ny = startY + dy;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      if (!this.floor.isPassable(nx, ny)) continue;
+      const t = this.floor.tileAt(nx, ny);
+      if (!t || t.hazard) continue;
+      const idx = ny * w + nx;
+      visited[idx] = 1;
+      firstStep[idx * 2] = dx;
+      firstStep[idx * 2 + 1] = dy;
+      qx.push(nx);
+      qy.push(ny);
+    }
+
+    let head = 0;
+    while (head < qx.length) {
+      const cx = qx[head];
+      const cy = qy[head];
+      head += 1;
+      const cIdx = cy * w + cx;
+      const fdx = firstStep[cIdx * 2];
+      const fdy = firstStep[cIdx * 2 + 1];
+      const tile = this.floor.tileAt(cx, cy);
+
+      // Priority 1: nearest tile that is unexplored OR borders an unexplored walkable tile.
+      if (tile && !tile.explored) return { dx: fdx, dy: fdy };
+      for (const [dx, dy] of dirs) {
+        const ax = cx + dx;
+        const ay = cy + dy;
+        if (ax < 0 || ay < 0 || ax >= w || ay >= h) continue;
+        const nt = this.floor.tileAt(ax, ay);
+        if (nt && !nt.explored && nt.type !== 0 && nt.type !== 2) {
+          return { dx: fdx, dy: fdy };
+        }
+      }
+
+      if (!stairsStep && tile?.isStairsDown?.()) {
+        stairsStep = { dx: fdx, dy: fdy };
+      }
+
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const nIdx = ny * w + nx;
+        if (visited[nIdx]) continue;
+        if (!this.floor.isPassable(nx, ny)) continue;
+        const nt = this.floor.tileAt(nx, ny);
+        if (!nt || nt.hazard) continue;
+        visited[nIdx] = 1;
+        firstStep[nIdx * 2] = fdx;
+        firstStep[nIdx * 2 + 1] = fdy;
+        qx.push(nx);
+        qy.push(ny);
+      }
+    }
+    return stairsStep;
+  }
 
   render(renderer) {
     this.renderWorld(renderer);
@@ -476,14 +624,20 @@ export class GameScene {
     if (!this.renderer) this.renderer = renderer;
     if (!this.controls) this.controls = new MobileControls({ bus: this.bus });
     if (!this.quickUse) this.quickUse = new QuickUseBar({ bus: this.bus });
-    // Keep the static HUD/control plates cached even when temporary overlays
-    // animate. Low HP, loot and floor banners must not repaint the full HUD.
-    const cacheKey = this._uiCacheKey();
-    if (cacheKey) {
-      renderer.drawCachedScreenLayerOnce('game-ui', cacheKey,
-        () => this._renderUIBase(renderer));
-    } else {
+    // Real Renderer supports drawCachedScreenRegionOnce: every HUD / control
+    // strip caches its own tight screen rect (zero full-screen transparent
+    // overdraw over the dungeon viewport and zero cache bust on button presses).
+    // Minimal test renderers without region caching fall back to the full-layer slot.
+    if (typeof renderer.drawCachedScreenRegionOnce === 'function') {
       this._renderUIBase(renderer);
+    } else {
+      const cacheKey = this._uiCacheKey();
+      if (cacheKey && typeof renderer.drawCachedScreenLayerOnce === 'function') {
+        renderer.drawCachedScreenLayerOnce('game-ui', cacheKey,
+          () => this._renderUIBase(renderer));
+      } else {
+        this._renderUIBase(renderer);
+      }
     }
     this._renderUIOverlays(renderer);
   }
@@ -525,6 +679,7 @@ export class GameScene {
       const spellState = this._spellState();
       this.controls.setContext({
         aimTarget,
+        autoExploring: !!this._autoExplore,
         castReady: spellState.ready,
         spell: spellState,
         canDescend,
@@ -612,7 +767,7 @@ export class GameScene {
       this.floor.definition?.type || '', this.floor.definition?.specialEnemyId || '',
       boss ? `${boss.defId}:${boss.stats.hp}:${boss.stats.hpMax}` : '',
       this.state?.state?.meta?.settings?.textScale || 1,
-      statuses, inv, itemKeys, msgKey, !!this._floorBanner
+      statuses, inv, itemKeys, msgKey, !!this._floorBanner, !!this._autoExplore
     ].join('|');
   }
 
@@ -925,8 +1080,12 @@ export class GameScene {
         return;
       case 'aim':
         // Iron HUD AIM button: auto-attack nearest visible enemy in range.
+        this._stopAutoExplore();
         return this._playerAimAttack();
+      case 'explore':
+        return this._toggleAutoExplore();
       case 'cast':
+        this._stopAutoExplore();
         return this._playerCastSpell();
       case 'minimap':    return this.minimap.toggle();
       case 'skills':
@@ -1290,7 +1449,8 @@ export class GameScene {
   }
 
   // --- player actions -------------------------------------------------
-  _playerMove(dx, dy) {
+  _playerMove(dx, dy, opts = {}) {
+    if (!opts.fromAutoExplore) this._stopAutoExplore();
     if (this._consumeIncapacitatedTurn()) return;
     markHeroMoved(this.player);
     const nx = this.player.x + dx, ny = this.player.y + dy;
@@ -1303,9 +1463,24 @@ export class GameScene {
     if (this.floor.isPassable(nx, ny)) {
       this.combat.execute({ type: 'move', to: { x: nx, y: ny } },
         this.player, { floor: this.floor, player: this.player });
+      // Auto-collect crafting materials on step (they live in the unlimited pouch).
+      this._autoCollectMaterialsAt(nx, ny);
       tryTriggerAmbush(this);
       this._endPlayerTurn(true);
     }
+  }
+
+  _autoCollectMaterialsAt(x, y) {
+    const stack = this.floor?.itemsAt?.(x, y);
+    if (!stack || stack.length === 0) return;
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const item = stack[i];
+      if (item?.type !== 'material') continue;
+      stack.splice(i, 1);
+      this.player.addMaterial(item.id, item.count || 1);
+      this.bus.emit('item:pickedUp', { by: this.player, item, material: true });
+    }
+    if (stack.length === 0) this.floor.items.delete(`${x},${y}`);
   }
 
   _attackEnemyAt(tx, ty) {
