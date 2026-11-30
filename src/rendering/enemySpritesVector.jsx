@@ -667,6 +667,42 @@ export function preloadVectorEnemies() {
 }
 
 /**
+ * Pre-decode and pre-bake ONLY the unique enemy IDs spawned on the current floor
+ * (typically 3–5 types), staggered gently off the critical frame so first-sight
+ * encounters never stall Skia's SVG rasterizer on Android!
+ */
+export function prewarmVectorEnemies(ids, size = 40) {
+  if (!Array.isArray(ids) || ids.length === 0 || typeof Image === 'undefined') return;
+  const unique = [];
+  const seen = new Set();
+  for (const id of ids) {
+    if (!id || seen.has(id) || !ENEMY_SPECS[id]) continue;
+    seen.add(id);
+    unique.push(id);
+  }
+  const dest = size + 2 * (size * ENEMY_OVERSCAN);
+  unique.forEach((id, idx) => {
+    const run = () => {
+      const rec = _getEnemyImage(id);
+      if (rec.ready && rec.img) {
+        bakedRaster(rec.img, 'enemy:' + id, bakePx(dest));
+        return;
+      }
+      if (rec.img && !rec._prewarmBound) {
+        rec._prewarmBound = true;
+        const prev = rec.img.onload;
+        rec.img.onload = () => {
+          prev?.();
+          if (rec.ready && rec.img) bakedRaster(rec.img, 'enemy:' + id, bakePx(dest));
+        };
+      }
+    };
+    if (typeof setTimeout === 'function') setTimeout(run, 30 + idx * 45);
+    else run();
+  });
+}
+
+/**
  * Draw enemy `id` into (x,y) at `size`×`size`. Returns true if it drew the
  * vector sprite, false if its image isn't ready yet (or id is unknown).
  */

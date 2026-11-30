@@ -22,6 +22,7 @@ import {
   rarityColor as ironRarity, truncate, wrapTextLines
 } from './ironPanel.js';
 import { Tooltip } from './Tooltip.js';
+import { compareToEquipped, salvageValue } from '../items/LootAdvisor.js';
 
 const TABS = [
   { id: 'all',     label: 'ALL'    },
@@ -33,9 +34,9 @@ const TABS = [
   { id: 'mats',    label: 'POUCH'  }
 ];
 
-const SLOT_SIZE    = IS_LANDSCAPE ? 56 : 80;
+const SLOT_SIZE    = IS_LANDSCAPE ? 56 : 74;
 const SLOT_PADDING = IS_LANDSCAPE ? 6  : 8;
-const COLS         = IS_LANDSCAPE ? 4  : 3;
+const COLS         = 4;
 const GRID_TOP     = IS_LANDSCAPE ? 92 : 116;
 
 const TAB_H = IS_LANDSCAPE ? 28 : 32;
@@ -215,12 +216,13 @@ export class InventoryUI {
       return true;
     }
 
-    // 2. Action buttons (USE / EQUIP / DROP / CLOSE).
+    // 2. Action buttons (USE/EQUIP · SALVAGE · CLEAR WEAK · CLOSE).
     const btnIdx = this._hitTestButtons(canvasX, canvasY);
     if (btnIdx >= 0) {
       if (btnIdx === 0) this._activateSelected(player);
-      else if (btnIdx === 1) this._dropSelected(player);
-      else if (btnIdx === 2) this.hide();
+      else if (btnIdx === 1) this._salvageSelected(player);
+      else if (btnIdx === 2) this.bus.emit('command:salvageWeak', {});
+      else if (btnIdx === 3) this.hide();
       return true;
     }
 
@@ -276,6 +278,13 @@ export class InventoryUI {
     if (slotIndex < 0) return;
     this.bus.emit('command:dropSlot', { index: slotIndex });
   }
+  _salvageSelected(player) {
+    const item = this._selectedItem(player);
+    if (!item || item.materialPouch) return;
+    const slotIndex = this._selectedSlotIndex(player);
+    if (slotIndex < 0) return;
+    this.bus.emit('command:salvageSlot', { index: slotIndex });
+  }
 
   // --- geometry ------------------------------------------------------
   _gridGeometry() {
@@ -310,15 +319,16 @@ export class InventoryUI {
   }
 
   _buttonLayout() {
-    const count = 3;
+    const count = 4;
     const totalW = CANVAS_WIDTH - BTN_PAD * 2;
     const w = (totalW - BTN_GAP * (count - 1)) / count;
     const screenH = Layout.canvasH || CANVAS_HEIGHT;
     const y = screenH - BTN_H - BTN_PAD - BOTTOM_RESERVED;
     return [
       { x: BTN_PAD,                        y, w, h: BTN_H, key: 'use' },
-      { x: BTN_PAD + (w + BTN_GAP),        y, w, h: BTN_H, key: 'drop' },
-      { x: BTN_PAD + 2 * (w + BTN_GAP),    y, w, h: BTN_H, key: 'close' }
+      { x: BTN_PAD + (w + BTN_GAP),        y, w, h: BTN_H, key: 'salvage' },
+      { x: BTN_PAD + 2 * (w + BTN_GAP),    y, w, h: BTN_H, key: 'salvageWeak' },
+      { x: BTN_PAD + 3 * (w + BTN_GAP),    y, w, h: BTN_H, key: 'close' }
     ];
   }
 
@@ -531,6 +541,13 @@ export class InventoryUI {
             size: uiSize(9), bold: true, align: 'center', baseline: 'middle',
             family: FONT_MONO, color: IRON_PALETTE.ink
           });
+        } else if (entry.item.slot && compareToEquipped(player, entry.item).isUpgrade) {
+          r.drawRect(cx + SLOT_SIZE - 18, cy + 6, 14, 14, '#24522e');
+          r.drawStrokedRect(cx + SLOT_SIZE - 18, cy + 6, 14, 14, '#7ae08c', 1);
+          r.drawText('▲', cx + SLOT_SIZE - 11, cy + 13, {
+            size: uiSize(8), bold: true, align: 'center', baseline: 'middle',
+            family: FONT_MONO, color: '#9dffaa'
+          });
         }
         // Stack count.
         if (entry.item.materialPouch || (entry.item.stackable && entry.item.count > 1)) {
@@ -664,16 +681,23 @@ export class InventoryUI {
       : !sel ? 'USE'
       : sel.slot ? (isEquipped ? 'UNEQUIP' : 'EQUIP')
       : 'USE';
+    const sv = sel && !pouchItem ? salvageValue(sel) : null;
+    const salvLabel = sv ? `MELT +${sv.gold}g` : 'SALVAGE';
+    const weakCount = (player.inventory?.slots || []).filter(
+      (it) => it && it.slot && compareToEquipped(player, it).isWeaker
+    ).length;
     const items = [
       { text: useLabel, enabled: !!sel && !pouchItem, accent: sel ? IRON_PALETTE.ember : null },
-      { text: 'DROP',   enabled: !!sel && !pouchItem },
-      { text: 'CLOSE',  enabled: true,  accent: IRON_PALETTE.brass }
+      { text: salvLabel, enabled: !!sel && !pouchItem && !isEquipped, accent: sv ? '#d4ac6c' : null },
+      { text: weakCount > 0 ? `WEAK(${weakCount})` : 'NO WEAK', enabled: weakCount > 0, accent: weakCount > 0 ? '#6ad07c' : null },
+      { text: 'CLOSE', enabled: true, accent: IRON_PALETTE.brass }
     ];
     for (let i = 0; i < buttons.length; i++) {
       const b = buttons[i];
       drawIronActionButton(r, b.x, b.y, b.w, b.h, items[i].text, {
         disabled: !items[i].enabled,
-        accent: items[i].accent
+        accent: items[i].accent,
+        fontSize: 9.5
       });
     }
   }

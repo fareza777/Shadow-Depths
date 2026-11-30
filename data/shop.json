@@ -89,6 +89,38 @@
       "description": "+1 free skill reroll per level-up (stacks with the free first reroll).",
       "cost": 80,
       "maxLevel": 1
+    },
+    {
+      "id": "outpost_armory",
+      "name": "Outpost: Armory",
+      "description": "Tempers starting weapon (+1 ATK per level; +1 Temper rank at Lv3+).",
+      "cost": 55,
+      "costGrowth": 35,
+      "maxLevel": 5
+    },
+    {
+      "id": "outpost_apothecary",
+      "name": "Outpost: Apothecary",
+      "description": "+4 starting Max HP per level (+1 extra Health Potion at Lv2+).",
+      "cost": 45,
+      "costGrowth": 30,
+      "maxLevel": 5
+    },
+    {
+      "id": "outpost_cartographer",
+      "name": "Outpost: Cartographer",
+      "description": "+1 Torch Radius at Lv1/3/5 and +15 starting Gold per level.",
+      "cost": 50,
+      "costGrowth": 35,
+      "maxLevel": 5
+    },
+    {
+      "id": "outpost_training",
+      "name": "Outpost: Training Yard",
+      "description": "+12% XP gain per level & +1 extra Bag Slot at Lv2 and Lv4.",
+      "cost": 65,
+      "costGrowth": 45,
+      "maxLevel": 5
     }
   ]
 }

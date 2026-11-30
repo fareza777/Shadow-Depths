@@ -23,7 +23,10 @@ import { Layout, reduceMotionEnabled } from '../config/layoutMetrics.js';
 import { enemyCombatScale } from '../config/balance.js';
 import { Player } from '../entities/Player.js';
 import { heroDef } from '../rendering/heroSprites.js';
-import { chooseForgeOffers, craft, getRecipe } from '../items/Crafting.js';
+import { chooseForgeOffers, craft, getRecipe, temperWeapon, socketWeaponCore } from '../items/Crafting.js';
+import { compareToEquipped, salvageItem, salvageAllWeak, salvageValue } from '../items/LootAdvisor.js';
+import { createFloorBounty, advanceFloorBounty } from '../gameplay/floorBounty.js';
+import { Haptics } from '../platform/haptics.js';
 import { identify } from '../items/Identification.js';
 import {
   beginPlayerTurnPassives, effectiveTorchRadius, markHeroMoved, onHeroDescend,
@@ -76,6 +79,7 @@ import { HeavyBehavior } from '../entities/behaviors/HeavyBehavior.js';
 import { PhaseBehavior } from '../entities/behaviors/PhaseBehavior.js';
 import { BossPatternBehavior } from '../entities/behaviors/BossPatternBehavior.js';
 import { createEnemy, spawnFloorEntities } from './EnemyFactory.js';
+import { prewarmVectorEnemies } from '../rendering/enemySpritesVector.jsx';
 
 const BEHAVIORS = {
   chase: ChaseBehavior,
@@ -152,6 +156,11 @@ export class GameScene {
     this.floor = null;
     this._floorBanner = null;
     this._lootToast = null;
+    this._inspectedEnemy = null;
+    this._floorBounty = null;
+    this._groundLootRects = null;
+    this._walkTarget = null;
+    this._walkTimer = null;
     this._forgeOffers = {};
     this._forgeUsed = {};
     this._processingTurn = false;
@@ -165,9 +174,21 @@ export class GameScene {
     this._wireCraftingEvents();
     this._wireIdentification();
     this._wireHazards();
+    this._listen('combat:detonateBarrel', ({ x, y }) => {
+      this._detonateOilBarrelAt(x, y);
+    });
+    this._listen('entity:died', ({ entity, killer }) => {
+      if (entity?.kind === 'enemy' && killer?.kind === 'player') this._advanceBounty('kill', 1);
+    });
+    this._listen('crate:broken', () => this._advanceBounty('prop', 1));
+    this._listen('combat:parry', () => this._advanceBounty('parry', 1));
+    this._listen('combat:wallSlam', () => this._advanceBounty('wallSlam', 1));
+    this._listen('combat:hazardSlam', () => this._advanceBounty('hazardSlam', 1));
+    this._listen('combat:streak', ({ streak }) => this._advanceBounty('streak', streak || 0));
   }
 
   exit() {
+    this._stopWalkTo();
     if (!this._runEnded) this._flushRunSave();
     for (const { event, fn } of this._busHandlers) {
       this.bus.off(event, fn);
@@ -377,6 +398,12 @@ export class GameScene {
       type: def.type || null,
       floorNumber: index + 1
     });
+    // Pre-warm ONLY the 3–5 enemy vector sprites spawned on this floor during the
+    // entry banner so first-sight encounters on Android have 0ms SVG decode hitch!
+    if (floor?.enemies) {
+      prewarmVectorEnemies(floor.enemies().map((e) => e.defId), TILE_SIZE);
+    }
+    this._floorBounty = createFloorBounty(this.seed, index, def);
     // Last, so it is the newest line in the log when the floor opens.
     const curse = DEPTH_CURSES[curseOf(floor)];
     if (curse) {
@@ -698,7 +725,11 @@ export class GameScene {
 
   _renderUIOverlays(renderer) {
     perfMeter.measure('uiOverlays', () => {
+      this._renderZoomPill(renderer);
+      this._renderBountyPill(renderer);
       this._renderBossBar(renderer);
+      this._renderGroundLootCard(renderer);
+      this._renderEnemyInspectCard(renderer);
       this._renderLootToast(renderer);
       this._renderDangerVignette(renderer);
       this._renderFloorBanner(renderer);
@@ -712,6 +743,223 @@ export class GameScene {
       if (this.tutorial?.open) this.tutorial.render(renderer);
       if (this.paywall?.open) this.paywall.render(renderer);
     });
+  }
+
+  _advanceBounty(kind, value = 1) {
+    if (!this._floorBounty || !this.player || this.player.isDead) return;
+    if (!advanceFloorBounty(this._floorBounty, kind, value)) return;
+    const b = this._floorBounty;
+    const gold = this.mode === 'blitz' ? Math.round(b.rewardGold * 1.5) : b.rewardGold;
+    this.player.gold += gold;
+    this.player.runStats.goldCollected = (this.player.runStats.goldCollected || 0) + gold;
+    this.player.runStats.bountiesCleared = (this.player.runStats.bountiesCleared || 0) + 1;
+    if (b.rewardScrap > 0) this.player.addMaterial?.('scrap_iron', b.rewardScrap);
+    Haptics.reward();
+    this.bus.emit('log:message', {
+      text: `BOUNTY COMPLETE (${b.title}): +${gold}g & +${b.rewardScrap} Scrap!`,
+      kind: 'good'
+    });
+  }
+
+  _renderBountyPill(r) {
+    const b = this._floorBounty;
+    if (!b || this._floorBanner || !r?.ctx || typeof r.ctx.save !== 'function') return;
+    if (this.inventoryUI?.open || this.vigil?.open || this.pause?.open
+      || this.crafting?.open || this.floorEvents?.open || this.skillPicker?.open) return;
+    const txt = b.completed ? `✓ ${b.short} DONE` : `⚔ ${b.short} ${b.progress}/${b.target}`;
+    const w = Math.max(88, 18 + txt.length * 6.5);
+    const h = 24;
+    const x = Layout.sideW + 8;
+    const y = Layout.canvasH - Layout.control - h - 8;
+    const ctx = r.ctx;
+    ctx.save();
+    ctx.globalAlpha = 0.88;
+    r.drawRect(x, y, w, h, b.completed ? '#16281acc' : '#14101ccc');
+    r.drawStrokedRect(x, y, w, h, b.completed ? '#6ad07c' : '#9a7e4a', 1);
+    r.drawText(txt, x + w / 2, y + h / 2, {
+      size: uiSize(8.5), bold: true, align: 'center', baseline: 'middle',
+      family: FONT_MONO, color: b.completed ? '#9dffaa' : '#f1d49a'
+    });
+    ctx.restore();
+  }
+
+  /**
+   * 1-Tap Ground Quick-Compare Card: whenever the player stands on equipment,
+   * displays instant green/red stat diffs + EQUIP (works even if bag is FULL!),
+   * MELT (salvage straight to Gold+Scrap!), and TAKE.
+   */
+  _renderGroundLootCard(r) {
+    this._groundLootRects = null;
+    if (!this.floor || !this.player || this._floorBanner || !r?.ctx || typeof r.ctx.save !== 'function') return;
+    if (this.inventoryUI?.open || this.vigil?.open || this.pause?.open
+      || this.crafting?.open || this.floorEvents?.open || this.skillPicker?.open) return;
+    const stack = this.floor.itemsAt?.(this.player.x, this.player.y) || [];
+    const item = stack.slice().reverse().find((it) => it && it.slot);
+    if (!item) return;
+
+    const cmp = compareToEquipped(this.player, item);
+    const sv = salvageValue(item, this.floor.definition?.biomeId);
+    const w = Math.min(Layout.canvasW - 24, 344);
+    const h = 76;
+    const x = Math.round((Layout.canvasW - w) / 2);
+    const y = Layout.canvasH - Layout.control - h - 38;
+    const rarityCol = GameScene._rarityColor(item.rarity);
+    const ctx = r.ctx;
+    ctx.save();
+    r.drawRect(x - 2, y - 2, w + 4, h + 4, '#050308dd');
+    r.drawRect(x, y, w, h, '#1b1524f4');
+    r.drawStrokedRect(x, y, w, h, rarityCol, 1.6);
+
+    const badge = cmp.isUpgrade ? '▲ UPGRADE' : '▼ WEAKER';
+    r.drawText(item.name || item.id, x + 10, y + 6, {
+      size: uiSize(11), bold: true, family: FONT_DISPLAY, color: rarityCol
+    });
+    r.drawText(badge, x + w - 10, y + 7, {
+      size: uiSize(8.5), bold: true, align: 'right', family: FONT_MONO,
+      color: cmp.isUpgrade ? '#7ae08c' : '#e08070'
+    });
+
+    const diffLine = cmp.deltas.length
+      ? cmp.deltas.slice(0, 3).map((d) => `${d.good ? '▲' : '▼'}${d.text}`).join('  ')
+      : (GameScene._itemStatLine(item) || 'Same power');
+    r.drawText(diffLine, x + 10, y + 24, {
+      size: uiSize(9), bold: true, family: FONT_MONO,
+      color: cmp.isUpgrade ? '#b8f4c0' : COLOR.textMuted
+    });
+
+    // 3 crisp 1-tap action buttons
+    const btnY = y + 43;
+    const btnH = 26;
+    const gap = 6;
+    const bw = Math.floor((w - 20 - gap * 2) / 3);
+    const b1 = { x: x + 10, y: btnY, w: bw, h: btnH, action: 'equip', item };
+    const b2 = { x: x + 10 + bw + gap, y: btnY, w: bw, h: btnH, action: 'salvage', item };
+    const b3 = { x: x + 10 + (bw + gap) * 2, y: btnY, w: bw, h: btnH, action: 'take', item };
+    const drawBtn = (b, label, bg, border, col) => {
+      r.drawRect(b.x, b.y, b.w, b.h, bg);
+      r.drawStrokedRect(b.x, b.y, b.w, b.h, border, 1.2);
+      r.drawText(label, b.x + b.w / 2, b.y + b.h / 2, {
+        size: uiSize(8.5), bold: true, align: 'center', baseline: 'middle',
+        family: FONT_MONO, color: col
+      });
+    };
+    drawBtn(b1, 'EQUIP', cmp.isUpgrade ? '#24462c' : '#262030', cmp.isUpgrade ? '#7ae08c' : '#9a7e4a', '#fff5d0');
+    drawBtn(b2, `MELT +${sv.gold}g`, '#342416', '#d4ac6c', '#ffe082');
+    drawBtn(b3, 'BAG', '#1e1a28', '#7a7088', COLOR.textPrimary);
+    ctx.restore();
+    this._groundLootRects = [b1, b2, b3];
+  }
+
+  _handleGroundLootTap(cx, cy) {
+    if (!this._groundLootRects || !this.player || !this.floor) return false;
+    for (const b of this._groundLootRects) {
+      if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) {
+        const item = b.item;
+        if (b.action === 'equip') {
+          this.floor.takeItemAt(this.player.x, this.player.y, item);
+          const prev = this.player.equip(item);
+          if (prev) {
+            const added = this.player.inventory.add(prev);
+            if (!added.added) this.floor.addItem(this.player.x, this.player.y, prev);
+          }
+          this.bus.emit('item:equipped', { item, by: this.player });
+          this.bus.emit('log:message', { text: `Equipped ${item.name}!`, kind: 'good' });
+          Haptics.reward();
+          this._endPlayerTurn(true);
+        } else if (b.action === 'salvage') {
+          this.floor.takeItemAt(this.player.x, this.player.y, item);
+          const res = salvageItem(this.player, item, this.floor.definition?.biomeId);
+          this.bus.emit('log:message', {
+            text: `Salvaged ${item.name}: +${res.gold}g${res.materialCount ? ` & +${res.materialCount} material` : ''}.`,
+            kind: 'good'
+          });
+          Haptics.reward();
+          this._saveRun();
+        } else if (b.action === 'take') {
+          this._playerPickup();
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  _zoomPillRect() {
+    const w = 52;
+    const h = 24;
+    // Tuck cleanly in bottom-right of viewport so it never overlaps MessageLog or Boss Bar!
+    return {
+      x: Layout.canvasW - Layout.sideW - w - 8,
+      y: Layout.canvasH - Layout.control - h - 8,
+      w,
+      h
+    };
+  }
+
+  _renderZoomPill(r) {
+    if (!this.renderer || this._floorBanner || !r?.ctx || typeof r.ctx.save !== 'function') return;
+    // Hide when a modal covers the screen.
+    if (this.inventoryUI?.open || this.vigil?.open || this.pause?.open
+      || this.crafting?.open || this.floorEvents?.open || this.skillPicker?.open) return;
+    const rect = this._zoomPillRect();
+    const y = rect.y;
+    const ctx = r.ctx;
+    ctx.save();
+    ctx.globalAlpha = 0.86;
+    r.drawRect(rect.x, y, rect.w, rect.h, '#14101ccc');
+    r.drawStrokedRect(rect.x, y, rect.w, rect.h, '#9a7e4a', 1);
+    r.drawText(`🔍${this.renderer.zoomLabel || '1.5×'}`, rect.x + rect.w / 2, y + rect.h / 2, {
+      size: uiSize(9), bold: true, align: 'center', baseline: 'middle',
+      family: FONT_MONO, color: '#f1d49a'
+    });
+    ctx.restore();
+    this._lastZoomPillY = y;
+  }
+
+  _renderEnemyInspectCard(r) {
+    const e = this._inspectedEnemy;
+    if (!e || e.isDead || !this.floor || !r?.ctx || typeof r.ctx.save !== 'function') {
+      if (!e || e.isDead) this._inspectedEnemy = null;
+      return;
+    }
+    const tile = this.floor.tileAt?.(e.x, e.y);
+    if (!tile?.visible) {
+      this._inspectedEnemy = null;
+      return;
+    }
+    const w = Math.min(Layout.canvasW - 32, 310);
+    const h = 58;
+    const x = Math.round((Layout.canvasW - w) / 2);
+    const y = Layout.canvasH - Layout.control - h - 10;
+    const isBoss = e.defId?.startsWith('boss_');
+    const accent = isBoss ? COLOR.goldHi : e.elite ? (e.elite.color || '#ffaa44') : '#c87070';
+    const intent = e.intent;
+    const intentLabel = intent?.meta?.slam ? '⚡ SHOCKWAVE'
+      : intent?.meta?.winding ? '⚡ WIND-UP'
+      : intent?.type === 'attack' ? '⚔ STRIKE'
+      : intent?.type === 'ranged' ? '🎯 RANGED'
+      : '• STALKING';
+    const pct = Math.max(0, Math.min(1, e.stats.hp / Math.max(1, e.stats.hpMax)));
+    const ctx = r.ctx;
+    ctx.save();
+    r.drawRect(x - 2, y - 2, w + 4, h + 4, '#050308dd');
+    r.drawRect(x, y, w, h, '#1b1524f2');
+    r.drawStrokedRect(x, y, w, h, accent, 1.5);
+    r.drawText(e.name || e.defId, x + 10, y + 6, {
+      size: uiSize(11), bold: true, family: FONT_DISPLAY, color: COLOR.textPrimary
+    });
+    r.drawText(intentLabel, x + w - 10, y + 7, {
+      size: uiSize(9), bold: true, align: 'right', family: FONT_MONO, color: accent
+    });
+    // HP bar
+    r.drawRect(x + 10, y + 25, w - 20, 6, '#2b1218');
+    r.drawRect(x + 10, y + 25, Math.round((w - 20) * pct), 6, accent);
+    const statsLine = `HP ${e.stats.hp}/${e.stats.hpMax}   ATK ${e.stats.atk}   DEF ${e.stats.def || 0}`;
+    const effs = (e.statusEffects || []).map((s) => s.id.toUpperCase()).slice(0, 2).join(' · ');
+    r.drawText(effs ? `${statsLine}   [${effs}]` : statsLine, x + 10, y + 36, {
+      size: uiSize(9), family: FONT_MONO, color: COLOR.textMuted
+    });
+    ctx.restore();
   }
 
   _uiCacheKey() {
@@ -858,28 +1106,47 @@ export class GameScene {
       !e.isDead && (e.defId?.startsWith('boss_') || e.defId?.startsWith('subboss_')));
     if (!boss || this._floorBanner) return;
     const isBoss = boss.defId.startsWith('boss_');
-    const w = isBoss ? Layout.canvasW - 56 : Layout.canvasW - 96;
-    const h = isBoss ? 25 : 20;
+    const w = isBoss ? Layout.canvasW - 36 : Layout.canvasW - 76;
+    const h = isBoss ? 32 : 24;
     const x = (Layout.canvasW - w) / 2;
-    const y = Layout.hud + 8;
-    const pct = Math.max(0, Math.min(1, boss.stats.hp / boss.stats.hpMax));
-    const accent = isBoss ? COLOR.gold : '#c080ff';
+    const y = Layout.hud + 6;
+    const pct = Math.max(0, Math.min(1, boss.stats.hp / Math.max(1, boss.stats.hpMax)));
+    const accent = isBoss ? COLOR.goldHi : '#c080ff';
+    const intent = boss.intent;
+    const intentBadge = intent?.meta?.slam ? '⚡ SLAM'
+      : intent?.meta?.winding ? '⚡ CHARGE'
+      : intent?.type === 'ranged' ? '🎯 SHOT'
+      : intent?.type === 'attack' ? '⚔ HIT' : '';
     const ctx = r.ctx;
     ctx.save();
-    ctx.globalAlpha = 0.92;
-    r.drawRect(x - 4, y - 4, w + 8, h + 8, '#050307dd');
-    r.drawRect(x, y, w, h, '#1b1420ee');
-    r.drawStrokedRect(x, y, w, h, accent, isBoss ? 2 : 1);
-    r.drawRect(x + 3, y + h - 8, w - 6, 5, '#2a1018');
-    r.drawRect(x + 3, y + h - 8, (w - 6) * pct, 5, isBoss ? '#b84a3c' : '#8a60d0');
-    r.drawText(isBoss ? 'BOSS' : 'ELITE', x + 9, y + 5, {
-      size: uiSize(8), bold: true, family: FONT_MONO, color: accent
+    ctx.globalAlpha = 0.95;
+    r.drawRect(x - 4, y - 4, w + 8, h + 8, '#050307e0');
+    r.drawRect(x, y, w, h, '#1b1420f4');
+    r.drawStrokedRect(x, y, w, h, accent, isBoss ? 2 : 1.2);
+    // Corner brass rivets
+    r.drawRect(x + 2, y + 2, 3, 3, accent);
+    r.drawRect(x + w - 5, y + 2, 3, 3, accent);
+    // Full-width ornate HP gauge with Phase 2 (66%) & Phase 3 (33%) notches!
+    const barX = x + 6;
+    const barY = y + h - 10;
+    const barW = w - 12;
+    const barH = isBoss ? 7 : 5;
+    r.drawRect(barX, barY, barW, barH, '#2a1018');
+    r.drawRect(barX, barY, Math.round(barW * pct), barH, isBoss ? '#c84236' : '#8a60d0');
+    r.drawRect(barX, barY, Math.round(barW * pct), 2, isBoss ? '#ff7c5c' : '#b894ff');
+    if (isBoss) {
+      // Phase boundary notches (66% and 33%)
+      r.drawRect(barX + Math.round(barW * 0.33), barY - 1, 2, barH + 2, '#f1d49a');
+      r.drawRect(barX + Math.round(barW * 0.66), barY - 1, 2, barH + 2, '#f1d49a');
+    }
+    r.drawText(intentBadge || (isBoss ? 'BOSS' : 'GUARDIAN'), x + 10, y + 6, {
+      size: uiSize(8), bold: true, family: FONT_MONO, color: intent?.meta?.slam ? '#ff8844' : accent
     });
-    r.drawText(boss.name || boss.defId, x + w / 2, y + 4, {
-      size: uiSize(isBoss ? 11 : 10), bold: true, align: 'center',
+    r.drawText(boss.name || boss.defId, x + w / 2, y + 5, {
+      size: uiSize(isBoss ? 12 : 10), bold: true, align: 'center',
       family: FONT_DISPLAY, color: COLOR.textPrimary
     });
-    r.drawText(`${boss.stats.hp}/${boss.stats.hpMax}`, x + w - 8, y + 5, {
+    r.drawText(`${boss.stats.hp}/${boss.stats.hpMax}`, x + w - 10, y + 6, {
       size: uiSize(8), bold: true, align: 'right', family: FONT_MONO, color: COLOR.textMuted
     });
     ctx.restore();
@@ -1062,9 +1329,16 @@ export class GameScene {
 
     switch (action.type) {
       case 'move':       return this._playerMove(action.dx, action.dy);
-      case 'wait':       return this._endPlayerTurn(true);
+      case 'wait':
+        // Tactical Guard / Parry Stance: braces shield for the upcoming enemy turn!
+        this._stopAutoExplore();
+        if (this.player) {
+          this.player._guardActive = true;
+          this.bus.emit('combat:guard', { entity: this.player });
+        }
+        return this._endPlayerTurn(true);
       case 'pickup':     return this._playerPickup();
-      case 'descend':    return this._playerDescend();
+      case 'descend':    return this._requestDescend();
       case 'inventory':  return this.inventoryUI.toggle();
       case 'vigil':
         if (this.vigil) {
@@ -1117,6 +1391,18 @@ export class GameScene {
         }
         if (this.controls && this.controls.handleTap(action.x, action.y, this.state.state.time)) return;
         if (!this.renderer) return;
+        if (this._handleGroundLootTap(action.x, action.y)) return;
+        // Zoom preset toggle pill in bottom-right corner of viewport.
+        const zp = this._zoomPillRect();
+        const zpy = this._lastZoomPillY ?? zp.y;
+        if (action.x >= zp.x - 4 && action.x <= zp.x + zp.w + 4
+          && action.y >= zpy - 4 && action.y <= zpy + zp.h + 4) {
+          const preset = this.renderer.cycleZoom?.();
+          if (preset) {
+            this.bus.emit('log:message', { text: `Camera zoom: ${preset.label}`, kind: 'info' });
+          }
+          return;
+        }
         if (this._tryTapAttackAdjacent(action.x, action.y)) return;
         const tile = this.renderer.canvasToTile(action.x, action.y);
         if (!tile) return;
@@ -1272,6 +1558,34 @@ export class GameScene {
           duration: 2100
         };
         this._saveRun();
+      }
+    });
+    this._listen('forge:temper', () => {
+      if (!this.player) return;
+      const res = temperWeapon(this.player, this.player.weapon);
+      if (res.ok) {
+        Haptics.reward();
+        this.bus.emit('log:message', {
+          text: `Tempered ${res.weapon.name} (+1 ATK, +2% CRIT)!`,
+          kind: 'good'
+        });
+        this._saveRun();
+      } else if (res.reason) {
+        this.bus.emit('log:message', { text: res.reason, kind: 'warn' });
+      }
+    });
+    this._listen('forge:socketCore', ({ coreId }) => {
+      if (!this.player) return;
+      const res = socketWeaponCore(this.player, coreId, this.player.weapon);
+      if (res.ok) {
+        Haptics.reward();
+        this.bus.emit('log:message', {
+          text: `Socketed ${res.core.name} into ${res.weapon.name}!`,
+          kind: 'good'
+        });
+        this._saveRun();
+      } else if (res.reason) {
+        this.bus.emit('log:message', { text: res.reason, kind: 'warn' });
       }
     });
   }
@@ -1431,14 +1745,16 @@ export class GameScene {
     const tile = this.floor?.tileAt(x, y);
     if (!tile?.isLockedDoor?.()) return false;
     const slot = this.player.inventory.findSlotOf('vault_key');
-    if (slot < 0) {
+    const hasPocketKey = (this.player.vaultKeys || 0) > 0;
+    if (!hasPocketKey && slot < 0) {
       this.bus.emit('log:message', {
         text: 'The lock holds. Something on this floor carries its key.',
         kind: 'warn'
       });
       return true;
     }
-    this.player.inventory.takeOne(slot);
+    if (hasPocketKey) this.player.vaultKeys -= 1;
+    else this.player.inventory.takeOne(slot);
     tile.door.locked = false;
     this.floor.touchRender?.();
     this.pathfinding?.invalidate?.();
@@ -1451,6 +1767,8 @@ export class GameScene {
   // --- player actions -------------------------------------------------
   _playerMove(dx, dy, opts = {}) {
     if (!opts.fromAutoExplore) this._stopAutoExplore();
+    if (!opts.fromWalkTo) this._stopWalkTo();
+    this._inspectedEnemy = null;
     if (this._consumeIncapacitatedTurn()) return;
     markHeroMoved(this.player);
     const nx = this.player.x + dx, ny = this.player.y + dy;
@@ -1459,7 +1777,18 @@ export class GameScene {
       this._attackEnemyAt(nx, ny);
       return;
     }
+    // Spear / Halberd 2-tile Reach Thrust when bumping toward a foe 2 tiles away!
+    if (typeof this.player.weaponArchetype === 'function'
+      && this.player.weaponArchetype() === 'spear'
+      && this.floor.isPassable(nx, ny)) {
+      const far = this.floor.entityAt(nx + dx, ny + dy);
+      if (far && far.kind === 'enemy' && !far.isDead) {
+        this._attackEnemyAt(nx + dx, ny + dy);
+        return;
+      }
+    }
     if (this._tryOpenLockedDoor(nx, ny)) return;
+    if (this._tryBreakPropAt(nx, ny)) return;
     if (this.floor.isPassable(nx, ny)) {
       this.combat.execute({ type: 'move', to: { x: nx, y: ny } },
         this.player, { floor: this.floor, player: this.player });
@@ -1470,15 +1799,114 @@ export class GameScene {
     }
   }
 
+  /**
+   * Detonate an explosive oil barrel with Domino Chain Reactions!
+   * Any other oil barrel within Chebyshev distance 2 ignites immediately in sequence.
+   */
+  _detonateOilBarrelAt(x, y, visited = new Set()) {
+    const key = `${x},${y}`;
+    if (visited.has(key) || !this.floor) return 0;
+    visited.add(key);
+    const tile = this.floor.tileAt?.(x, y);
+    if (!tile || tile.prop?.kind !== 'oil_barrel') return 0;
+    tile.prop = null;
+    this.floor.touchRender?.();
+    this.bus.emit('crate:broken', { x, y, kind: 'oil_barrel' });
+
+    const blastDmg = 6 + (this.dungeon?.currentIndex || 0);
+    let hits = 0;
+    for (const e of [...this.floor.enemies()]) {
+      if (e.isDead) continue;
+      if (Math.max(Math.abs(e.x - x), Math.abs(e.y - y)) <= 1) {
+        hits++;
+        const dealt = e.takeDamage(blastDmg);
+        this.bus.emit('entity:damaged', { entity: e, amount: dealt, source: 'oil_barrel', isCrit: true });
+        StatusEffects.apply(e, { status: 'burn', value: 2, duration: 3 }, this.bus);
+        if (e.isDead) {
+          this.combat._handleDeath(e, this.player, { floor: this.floor, floorIndex: this.dungeon.currentIndex });
+        }
+      }
+    }
+    // Domino chain-reaction: ignite any neighboring oil barrels within 2 tiles!
+    let chained = 0;
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nt = this.floor.tileAt?.(x + dx, y + dy);
+        if (nt?.prop?.kind === 'oil_barrel' && !visited.has(`${x + dx},${y + dy}`)) {
+          chained += 1;
+          hits += this._detonateOilBarrelAt(x + dx, y + dy, visited);
+        }
+      }
+    }
+    if (visited.size === 1 || chained > 0) {
+      const chainTxt = chained > 0 ? ` Chain reaction (+${chained} barrel${chained > 1 ? 's' : ''})!` : '';
+      this.bus.emit('log:message', {
+        text: hits > 0
+          ? `The oil cask erupts — scorching ${hits} nearby foe${hits > 1 ? 's' : ''}!${chainTxt}`
+          : `The oil cask bursts into flame.${chainTxt}`,
+        kind: hits > 0 ? 'good' : 'info'
+      });
+    }
+    return hits;
+  }
+
+  /** Smash a supply crate (gold + material) or detonate an oil barrel (AOE chain blast!). */
+  _tryBreakPropAt(x, y) {
+    const tile = this.floor?.tileAt?.(x, y);
+    if (!tile?.prop) return false;
+    const kind = tile.prop.kind;
+    if (kind === 'oil_barrel') {
+      this._detonateOilBarrelAt(x, y);
+    } else {
+      tile.prop = null;
+      this.floor.touchRender?.();
+      this.bus.emit('crate:broken', { x, y, kind });
+      const baseGold = this.rng.randInt(6, 14);
+      const bonus = this.player?.relics?.includes('gilded_skull') ? Math.ceil(baseGold * 0.5) : 0;
+      const gold = baseGold + bonus;
+      this.player.gold += gold;
+      this.player.runStats.goldCollected = (this.player.runStats.goldCollected || 0) + gold;
+      const matIds = Object.keys(this.content?.materials?.materials || {});
+      let matMsg = '';
+      if (matIds.length > 0) {
+        const mid = this.rng.pick(matIds);
+        this.player.addMaterial(mid, 1);
+        matMsg = ` & 1 ${this.content.materials.materials[mid]?.name || mid}`;
+      }
+      this.bus.emit('log:message', {
+        text: `Smashed supply crate: +${gold} gold${matMsg}.`,
+        kind: 'good'
+      });
+    }
+    this._endPlayerTurn(true);
+    return true;
+  }
+
   _autoCollectMaterialsAt(x, y) {
     const stack = this.floor?.itemsAt?.(x, y);
     if (!stack || stack.length === 0) return;
     for (let i = stack.length - 1; i >= 0; i--) {
       const item = stack[i];
-      if (item?.type !== 'material') continue;
-      stack.splice(i, 1);
-      this.player.addMaterial(item.id, item.count || 1);
-      this.bus.emit('item:pickedUp', { by: this.player, item, material: true });
+      if (!item) continue;
+      if (item.type === 'material') {
+        stack.splice(i, 1);
+        this.player.addMaterial(item.id, item.count || 1);
+        this.bus.emit('item:pickedUp', { by: this.player, item, material: true });
+      } else if (item.id === 'vault_key') {
+        stack.splice(i, 1);
+        this.player.vaultKeys = (this.player.vaultKeys || 0) + (item.count || 1);
+        this.bus.emit('item:pickedUp', { by: this.player, item });
+        this.bus.emit('log:message', { text: 'Vault Key tucked into key pocket.', kind: 'good' });
+      } else if (item.stackable && !item.slot && this.player.inventory.findSlotOf(item.id) >= 0) {
+        const res = this.player.inventory.add(item);
+        if (res.added && res.overflow === 0) {
+          stack.splice(i, 1);
+          this.bus.emit('item:pickedUp', { by: this.player, item });
+        } else if (res.added && res.overflow > 0) {
+          item.count = res.overflow;
+        }
+      }
     }
     if (stack.length === 0) this.floor.items.delete(`${x},${y}`);
   }
@@ -1586,14 +2014,15 @@ export class GameScene {
     this.floor.touchRender?.();
   }
 
-  /** Generous tap hit on adjacent foe (sprite larger than one tile). */
+  /** Generous tap hit on adjacent foe (zoom-aware, sprite larger than one tile). */
   _tryTapAttackAdjacent(canvasX, canvasY) {
     const adj = this._adjacentEnemy();
     if (!adj || !this.renderer) return false;
     const cam = this.renderer.camera;
-    const cx = (adj.renderX + 0.5) * TILE_SIZE + cam.x;
-    const cy = (adj.renderY + 0.5) * TILE_SIZE + cam.y;
-    if (Math.hypot(canvasX - cx, canvasY - cy) <= TILE_SIZE * 0.62) {
+    const z = cam.zoom || 1;
+    const cx = (adj.renderX + 0.5) * TILE_SIZE * z + cam.x;
+    const cy = (adj.renderY + 0.5) * TILE_SIZE * z + cam.y;
+    if (Math.hypot(canvasX - cx, canvasY - cy) <= TILE_SIZE * z * 0.65) {
       this._attackEnemyAt(adj.x, adj.y);
       return true;
     }
@@ -1633,7 +2062,52 @@ export class GameScene {
     this._endPlayerTurn(true);
   }
 
-  _playerDescend() {
+  /**
+   * Interactive stairs descent: presents 3 strategic Branching Path cards
+   * (Armory Wing / Field Camp / High-Risk Depths) before descending on normal
+   * floors. Direct `_playerDescend()` calls still descend immediately.
+   */
+  _requestDescend() {
+    if (this._consumeIncapacitatedTurn()) return;
+    const t = this.floor.tileAt(this.player.x, this.player.y);
+    if (!t || t.type !== TILE.STAIRS_DOWN) return;
+    const isTutorial = !!this.floor?.definition?.tutorial;
+    const hasNext = this.dungeon.currentIndex + 1 < this.dungeon.totalFloors;
+    if (!isTutorial && hasNext && this.floorEvents && typeof this.floorEvents.show === 'function') {
+      const nextNum = this.dungeon.currentIndex + 2;
+      this.floorEvents.show({
+        title: `CHOOSE PATH · FLOOR ${nextNum}`,
+        subtitle: 'Each corridor carries a distinct risk and reward',
+        options: [
+          {
+            id: 'armory',
+            label: 'Armory Wing',
+            detail: '+10% ATK this floor · +1 bonus gear cache',
+            enabled: true
+          },
+          {
+            id: 'camp',
+            label: 'Field Camp',
+            detail: 'Mend +22% HP · +2 crafting materials',
+            enabled: true
+          },
+          {
+            id: 'depths',
+            label: 'High-Risk Depths',
+            detail: '+35% gold bounty · +1 torch radius · fierce foes',
+            enabled: true
+          }
+        ],
+        onPick: (pathId) => {
+          this._playerDescend(pathId);
+        }
+      });
+      return;
+    }
+    this._playerDescend();
+  }
+
+  _playerDescend(pathChoice = null) {
     if (this._consumeIncapacitatedTurn()) return;
     const t = this.floor.tileAt(this.player.x, this.player.y);
     if (!t || t.type !== TILE.STAIRS_DOWN) return;
@@ -1656,7 +2130,11 @@ export class GameScene {
     const result = applyDescendTransition(this, next);
     if (result !== 'ok') return;
 
+    // Apply chosen branching path modifier cleanly on the new floor.
+    if (pathChoice) this._applyDescendPathBonus(pathChoice);
+
     this.lighting.compute(this.floor, this.player, effectiveTorchRadius(this.player));
+    this._checkBossIntroReveal();
     this.state.patch('run.floorIndex', this.dungeon.currentIndex);
     this._emitFloorEntered(this.dungeon.currentIndex, this.floor);
     this._saveRun();
@@ -1664,6 +2142,61 @@ export class GameScene {
     // built, so a player who kills the app during the ad loses nothing.
     // Fire-and-forget — a failed ad must never stall the descent.
     this.ads?.onDescend?.(this.dungeon.currentIndex);
+  }
+
+  _applyDescendPathBonus(pathId) {
+    const p = this.player;
+    if (!p) return;
+    p.floorModifiers = p.floorModifiers || { atkPct: 0, defPenalty: 0, torchBonus: 0, critBonus: 0 };
+    if (pathId === 'armory') {
+      p.floorModifiers.atkPct = (p.floorModifiers.atkPct || 0) + 0.10;
+      const pool = Object.values(this.content.items || {}).filter((d) =>
+        d && (d.type === 'weapon' || d.type === 'armor' || d.type === 'potion')
+      );
+      if (pool.length && this.itemFactory) {
+        const pick = this.rng.pick(pool);
+        const item = this.itemFactory.create(pick.id, 1);
+        if (item) this.floor.addItem(p.x, p.y, item);
+      }
+      this.bus.emit('log:message', { text: 'Armory Wing: +10% ATK this floor & spare gear ahead.', kind: 'good' });
+    } else if (pathId === 'camp') {
+      const heal = Math.max(4, Math.round(p.stats.hpMax * 0.22));
+      const got = p.heal(heal);
+      if (got > 0) this.bus.emit('entity:healed', { entity: p, amount: got, source: 'camp' });
+      const matIds = Object.keys(this.content?.materials?.materials || {});
+      if (matIds.length) p.addMaterial(this.rng.pick(matIds), 2);
+      this.bus.emit('log:message', { text: `Field Camp: recovered ${got} HP & gathered 2 materials.`, kind: 'good' });
+    } else if (pathId === 'depths') {
+      p.floorModifiers.torchBonus = (p.floorModifiers.torchBonus || 0) + 1;
+      const bonusGold = 12 + this.dungeon.currentIndex * 3;
+      p.gold += bonusGold;
+      p.runStats.goldCollected = (p.runStats.goldCollected || 0) + bonusGold;
+      for (const e of this.floor.enemies()) {
+        if (!e.isDead) e.stats.atk = Math.max(1, Math.round(e.stats.atk * 1.1));
+      }
+      this.bus.emit('log:message', { text: `High-Risk Depths: +${bonusGold}g bounty & brighter torch.`, kind: 'warn' });
+    }
+  }
+
+  _checkBossIntroReveal() {
+    if (!this.floor || this.floor._bossIntroShown) return;
+    for (const e of this.floor.enemies()) {
+      if (e.isDead) continue;
+      const isBoss = e.defId?.startsWith('boss_') || e.defId?.startsWith('subboss_');
+      if (!isBoss) continue;
+      const t = this.floor.tileAt?.(e.x, e.y);
+      if (t?.visible) {
+        this.floor._bossIntroShown = true;
+        this.bus.emit('boss:intro', {
+          name: e.name || e.defId,
+          subtitle: e.defId.startsWith('boss_')
+            ? 'Ruler of the Depth — Watch the Ground Telegraphs'
+            : 'Elite Floor Guardian Awakens',
+          accent: e.defId.startsWith('boss_') ? '#d4be7a' : '#c080ff'
+        });
+        return;
+      }
+    }
   }
 
   /** Use quick bar slot 0–2 (first consumables / throwables in bag order). */
@@ -1744,6 +2277,17 @@ export class GameScene {
     }
 
     if (targetEnemy && targetEnemy.kind === 'enemy') {
+      // Spear 2-tile straight-line Reach Thrust on tap!
+      if (typeof this.player.weaponArchetype === 'function'
+        && this.player.weaponArchetype() === 'spear'
+        && distToTarget === 2 && (dxRaw === 0 || dyRaw === 0)) {
+        const mx = this.player.x + Math.sign(dxRaw);
+        const my = this.player.y + Math.sign(dyRaw);
+        if (this.floor.isPassable(mx, my)) {
+          this._attackEnemyAt(tx, ty);
+          return;
+        }
+      }
       const range = this.player.effectiveRange();
       if (range > 1 && distToTarget <= range &&
           hasLineOfSight(this.floor, this.player, targetEnemy)) {
@@ -1756,6 +2300,19 @@ export class GameScene {
         this._endPlayerTurn(true);
         return;
       }
+      // Non-adjacent visible enemy tapped with melee weapon: show Tactical Inspect Card!
+      if (tapTile?.visible) {
+        this._inspectedEnemy = (this._inspectedEnemy === targetEnemy) ? null : targetEnemy;
+        return;
+      }
+    }
+    this._inspectedEnemy = null;
+
+    // Smart Multi-Step Tap-to-Walk when tapping an explored tile >= 2 steps away
+    // with no visible enemies threatening you!
+    if (distToTarget >= 2 && tapTile?.explored && tapTile.isWalkable?.() && !this._hasVisibleEnemy()) {
+      this._startWalkTo(tx, ty);
+      return;
     }
 
     // Cardinal tap-to-walk (4-directional, dominant-axis step).
@@ -1763,6 +2320,54 @@ export class GameScene {
     if (Math.abs(dxRaw) >= Math.abs(dyRaw)) dx = Math.sign(dxRaw);
     else dy = Math.sign(dyRaw);
     this._playerMove(dx, dy);
+  }
+
+  _startWalkTo(tx, ty) {
+    this._stopWalkTo();
+    this._stopAutoExplore();
+    this._walkTarget = { x: tx, y: ty };
+    this._stepWalkTo();
+    if (this._walkTarget && typeof setInterval === 'function') {
+      this._walkTimer = setInterval(() => this._stepWalkTo(), 105);
+    }
+  }
+
+  _stopWalkTo() {
+    this._walkTarget = null;
+    if (this._walkTimer) {
+      clearInterval(this._walkTimer);
+      this._walkTimer = null;
+    }
+  }
+
+  _stepWalkTo() {
+    const tgt = this._walkTarget;
+    if (!tgt || !this.player || this.player.isDead || !this.floor || this._runEnded) {
+      this._stopWalkTo();
+      return;
+    }
+    if (this.player.x === tgt.x && this.player.y === tgt.y) {
+      this._stopWalkTo();
+      return;
+    }
+    if (this._hasVisibleEnemy()) {
+      this._stopWalkTo();
+      return;
+    }
+    const next = this.pathfinding.nextStep(this.floor, this.player, tgt);
+    if (!next) {
+      this._stopWalkTo();
+      return;
+    }
+    const prevHp = this.player.stats.hp;
+    this._playerMove(next.x - this.player.x, next.y - this.player.y, { fromWalkTo: true });
+    if (!this.player || this.player.isDead || this.player.stats.hp < prevHp || this._hasVisibleEnemy()) {
+      this._stopWalkTo();
+      return;
+    }
+    if (this.player.x === tgt.x && this.player.y === tgt.y) {
+      this._stopWalkTo();
+    }
   }
 
   _canUseRanged(dist) {
@@ -1827,12 +2432,22 @@ export class GameScene {
     if (this.player.isDead) { this._endRun(false); return; }
     this._tickDepthCurse();
     perfMeter.measure('enemyTurn', () => this._runEnemyTurns());
+    // Clear 1-turn Guard stance once enemies have acted.
+    if (this.player) {
+      this.player._guardActive = false;
+      // Gently cool down combat Momentum Streak if player idles 8 turns out of combat.
+      if ((this.player.comboStreak || 0) > 0) {
+        this.player._turnsSinceCombat = (this.player._turnsSinceCombat || 0) + 1;
+        if (this.player._turnsSinceCombat >= 8) this.player.resetStreak?.();
+      }
+    }
     // CRITICAL: enemy turns can kill the player. Without this check the
     // GameOver scene never triggered and the player was stuck on a dead
     // body that couldn't input. Bug from v0.2.0 first playtest.
     if (this.player.isDead) { this._endRun(false); return; }
     this.pathfinding.invalidate();
     this.lighting.compute(this.floor, this.player, effectiveTorchRadius(this.player));
+    this._checkBossIntroReveal();
     this._revealNearbyHazards();
     tickAmbientHazard(this);
     if (this.player.isDead) { this._endRun(false); return; }
@@ -1856,11 +2471,16 @@ export class GameScene {
     this.bus.emit('log:message', { text: 'The Bleeding Dark draws a little blood.', kind: 'warn' });
   }
 
-  /** Show next-turn intent icons without re-running behavior AI (avoids Heavy counter drift). */
+  /** Show next-turn intent icons only for visible enemies (zero wasted AI off-screen). */
   _refreshEnemyIntents() {
     if (!this.floor || !this.player) return;
     for (const e of this.floor.enemies()) {
       if (e.isDead) continue;
+      const t = this.floor.tileAt?.(e.x, e.y);
+      if (!t?.visible) {
+        e.intent = null;
+        continue;
+      }
       e.intent = this._peekEnemyIntent(e) || { type: 'wait' };
     }
   }
@@ -1934,9 +2554,16 @@ export class GameScene {
     });
   }
 
-  /** Global enemy HP/ATK scale from balance (no player-selectable difficulty). */
+  /** Global enemy HP/ATK scale from balance (+ optional Iron Seal Ascension). */
   _enemyScale() {
-    return enemyCombatScale(this.balance);
+    const base = enemyCombatScale(this.balance);
+    const seal = Math.max(0, Math.min(5, Number(this.state?.state?.meta?.settings?.ironSeal || 0)));
+    if (seal <= 0) return base;
+    const mul = 1 + seal * 0.08;
+    return {
+      hp: (base.hp ?? 1) * mul,
+      atk: (base.atk ?? 1) * mul
+    };
   }
 
   /** Every run begins with a basic dagger — no cleaver/bow unless shop unlocks. */
@@ -2009,6 +2636,59 @@ export class GameScene {
       const need = this.player.xpToNext();
       this.player.gainXP(need);
     }
+
+    // Blitz 10F high-velocity mode bonuses (2.5× XP & starter gold!).
+    if (this.mode === 'blitz') {
+      this.player.xpMultiplier = (this.player.xpMultiplier || 1) + 1.5;
+      this.player.gold = (this.player.gold || 0) + 25;
+    }
+
+    // Expedition Outpost permanent facility upgrades (from Emporium).
+    if (ups.outpost_armory) {
+      this.player.stats.atk += ups.outpost_armory;
+      if (ups.outpost_armory >= 3 && this.player.weapon && !this.player.weapon.temperLevel) {
+        this.player.weapon.temperLevel = 1;
+        this.player.weapon.stats = this.player.weapon.stats || {};
+        this.player.weapon.stats.atk = (this.player.weapon.stats.atk || 0) + 1;
+        this.player.weapon.name = `${this.player.weapon.name} +1`;
+      }
+    }
+    if (ups.outpost_apothecary) {
+      const hpAdd = ups.outpost_apothecary * 4;
+      this.player.stats.hpMax += hpAdd;
+      this.player.stats.hp += hpAdd;
+      if (ups.outpost_apothecary >= 2) {
+        const pot = this.itemFactory.create('health_potion', 1);
+        if (pot) this.player.inventory.add(pot);
+      }
+    }
+    if (ups.outpost_cartographer) {
+      this.player.gold += ups.outpost_cartographer * 15;
+      const tAdd = Math.ceil(ups.outpost_cartographer / 2);
+      this.player.torchRadius = (this.player.torchRadius || 5) + tAdd;
+    }
+    if (ups.outpost_training) {
+      this.player.xpMultiplier = (this.player.xpMultiplier || 1) + ups.outpost_training * 0.12;
+      const extraSlots = Math.floor(ups.outpost_training / 2);
+      for (let i = 0; i < extraSlots; i++) {
+        this.player.inventory.size += 1;
+        this.player.inventory.slots.push(null);
+      }
+    }
+
+    // Hero Mastery permanent class bonuses (ranks 2..10 earned by playing this hero).
+    const mInfo = this.meta?.heroMasteryInfo?.(this.heroKind || this.player.heroKind || 'vigil');
+    if (mInfo && mInfo.rank > 1) {
+      if (mInfo.hpBonus) {
+        this.player.stats.hpMax += mInfo.hpBonus;
+        this.player.stats.hp += mInfo.hpBonus;
+      }
+      if (mInfo.atkBonus) this.player.stats.atk += mInfo.atkBonus;
+      if (mInfo.defBonus) this.player.stats.def += mInfo.defBonus;
+      if (mInfo.cdReduction) this.player.spellCooldownReduction = (this.player.spellCooldownReduction || 0) + mInfo.cdReduction;
+      if (mInfo.torchBonus) this.player.torchRadius = (this.player.torchRadius || 5) + mInfo.torchBonus;
+      if (mInfo.critBonus) this.player.critSkillBonus = (this.player.critSkillBonus || 0) + mInfo.critBonus;
+    }
   }
 
   // --- targeting helper ----------------------------------------------
@@ -2056,6 +2736,10 @@ export class GameScene {
       level: p.stats?.level || 1,
       skills: skillNames,
       gear,
+      weaponName: p.weapon?.name || '',
+      duoSynergies: [...(p.duoSynergies || [])],
+      maxStreak: p.runStats?.maxStreak || 0,
+      bountiesCleared: p.runStats?.bountiesCleared || 0,
       deathHint: victory ? null : this._deathHint(p),
       floorName: this.floor?.definition?.name || '',
       biomeId: this.floor?.definition?.biomeId || '',
@@ -2117,7 +2801,37 @@ export class GameScene {
       this._saveRun();
     });
     this._listen('command:dropSlot', ({ index }) => this._dropSlot(index));
+    this._listen('command:salvageSlot', ({ index }) => this._salvageSlot(index));
+    this._listen('command:salvageWeak', () => this._salvageWeak());
     this._listen('command:unequip', ({ slot }) => this._unequipSlot(slot));
+  }
+
+  _salvageSlot(index) {
+    if (!this.player?.inventory) return;
+    const item = this.player.inventory.takeAll(index);
+    if (!item) return;
+    const res = salvageItem(this.player, item, this.floor?.definition?.biomeId);
+    Haptics.reward();
+    this.bus.emit('log:message', {
+      text: `Salvaged ${item.name}: +${res.gold}g${res.materialCount ? ` & +${res.materialCount} material` : ''}.`,
+      kind: 'good'
+    });
+    this._saveRun();
+  }
+
+  _salvageWeak() {
+    if (!this.player) return;
+    const res = salvageAllWeak(this.player, this.floor?.definition?.biomeId);
+    if (res.count <= 0) {
+      this.bus.emit('log:message', { text: 'No weaker gear to salvage.', kind: 'info' });
+      return;
+    }
+    Haptics.reward();
+    this.bus.emit('log:message', {
+      text: `Salvaged ${res.count} weaker item${res.count > 1 ? 's' : ''}: +${res.gold}g & +${res.mats} scrap!`,
+      kind: 'good'
+    });
+    this._saveRun();
   }
 
   /**

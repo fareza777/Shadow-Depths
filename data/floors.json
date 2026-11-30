@@ -10,8 +10,8 @@
         "cave_bat",
         "reliquary_rat"
       ],
-      "enemyCount": 2,
-      "itemCount": 5,
+      "enemyCount": 5,
+      "itemCount": 6,
       "torchRadius": 7,
       "wallPalette": [
         "#5e5760",
@@ -34,8 +34,8 @@
         "skeleton_archer",
         "tomb_lantern"
       ],
-      "enemyCount": 4,
-      "itemCount": 5,
+      "enemyCount": 6,
+      "itemCount": 6,
       "torchRadius": 7,
       "wallPalette": [
         "#5e5968",
@@ -58,8 +58,8 @@
         "tomb_lantern",
         "oathless_squire"
       ],
-      "enemyCount": 5,
-      "itemCount": 6,
+      "enemyCount": 7,
+      "itemCount": 7,
       "torchRadius": 6,
       "wallPalette": [
         "#5e5760",

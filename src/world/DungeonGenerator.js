@@ -143,12 +143,99 @@ export class DungeonGenerator {
       this._placeForgeAnvil(floor, rooms, spawnPoint, spawns);
     }
 
-    // 10. Cosmetic room dressing and tutorial guide. These never change
-    // movement or combat rules; solid NPCs are placed last and reserved.
+    // 10. Cosmetic room dressing, cover pillars, destructible crates/oil barrels, and tutorial guide.
+    if (!floorDef.tutorial) {
+      this._placeSetPiecePillars(floor, rooms, spawnRoom, spawns);
+    }
     this._placeRoomDecor(floor, rooms, spawnRoom, floorDef, spawns);
+    if (!floorDef.tutorial) {
+      this._placeDestructibleProps(floor, rooms, spawnRoom, floorDef, spawns);
+    }
     if (floorDef.tutorial) this._placeTutorialKeeper(floor, rooms, spawnPoint, spawns, floorDef);
 
     return { floor, spawns };
+  }
+
+  /**
+   * Architectural set-piece: carve 4 symmetrical stone cover pillars inside
+   * large rooms (≥7×7) so combat rooms have line-of-sight cover & wall-slam geometry.
+   */
+  _placeSetPiecePillars(floor, rooms, spawnRoom, spawns) {
+    const reserved = new Set();
+    if (floor.playerSpawn) reserved.add(`${floor.playerSpawn.x},${floor.playerSpawn.y}`);
+    if (floor.stairsDown) reserved.add(`${floor.stairsDown.x},${floor.stairsDown.y}`);
+    if (floor.forgeAnvil) reserved.add(`${floor.forgeAnvil.x},${floor.forgeAnvil.y}`);
+    for (const it of spawns.items || []) reserved.add(`${it.x},${it.y}`);
+    for (const en of spawns.enemies || []) reserved.add(`${en.x},${en.y}`);
+    let pillaredRooms = 0;
+    for (const room of rooms) {
+      if (room === spawnRoom || pillaredRooms >= 2) continue;
+      if (room.w < 7 || room.h < 7) continue;
+      const pts = [
+        [room.x + 2, room.y + 2],
+        [room.x + room.w - 3, room.y + 2],
+        [room.x + 2, room.y + room.h - 3],
+        [room.x + room.w - 3, room.y + room.h - 3]
+      ];
+      let placed = 0;
+      for (const [px, py] of pts) {
+        if (reserved.has(`${px},${py}`)) continue;
+        const t = floor.tileAt(px, py);
+        if (!t || t.type !== TILE.FLOOR || t.interact || t.hazard || t.decor) continue;
+        floor.setTile(px, py, TILE.WALL);
+        placed++;
+      }
+      if (placed > 0) pillaredRooms++;
+    }
+  }
+
+  /**
+   * Place 6–8 tactical destructible props: Explosive Oil Barrels staged near
+   * enemy squads (for instant chain-blast combos!) and Supply Crates in room
+   * alcoves/corners for gold & crafting materials.
+   */
+  _placeDestructibleProps(floor, rooms, spawnRoom, floorDef, spawns) {
+    const reserved = new Set();
+    if (floor.playerSpawn) reserved.add(`${floor.playerSpawn.x},${floor.playerSpawn.y}`);
+    if (floor.stairsDown) reserved.add(`${floor.stairsDown.x},${floor.stairsDown.y}`);
+    if (floor.forgeAnvil) reserved.add(`${floor.forgeAnvil.x},${floor.forgeAnvil.y}`);
+    for (const it of spawns.items || []) reserved.add(`${it.x},${it.y}`);
+    for (const en of spawns.enemies || []) reserved.add(`${en.x},${en.y}`);
+
+    const barrelSpots = [];
+    const crateSpots = [];
+    const enemyPts = spawns.enemies || [];
+
+    for (const room of rooms) {
+      if (room === spawnRoom) continue;
+      for (let y = room.y + 1; y < room.y + room.h - 1; y++) {
+        for (let x = room.x + 1; x < room.x + room.w - 1; x++) {
+          if (reserved.has(`${x},${y}`)) continue;
+          const t = floor.tileAt(x, y);
+          if (!t || t.type !== TILE.FLOOR || t.decor || t.interact || t.hazard || t.prop) continue;
+          const nearEnemy = enemyPts.some((e) => Math.max(Math.abs(e.x - x), Math.abs(e.y - y)) <= 2);
+          if (nearEnemy) barrelSpots.push(t);
+          else crateSpots.push(t);
+        }
+      }
+    }
+
+    const barrelsTarget = floorDef.type === 'vault' ? 3 : 3;
+    const cratesTarget = floorDef.type === 'vault' ? 5 : 4;
+    let bPlaced = 0;
+    for (const t of this.rng.shuffle(barrelSpots)) {
+      if (bPlaced >= barrelsTarget) break;
+      t.prop = { kind: 'oil_barrel' };
+      bPlaced++;
+    }
+    let cPlaced = 0;
+    const cratePool = this.rng.shuffle([...crateSpots, ...barrelSpots.filter((t) => !t.prop)]);
+    for (const t of cratePool) {
+      if (cPlaced >= cratesTarget) break;
+      if (t.prop) continue;
+      t.prop = { kind: 'crate' };
+      cPlaced++;
+    }
   }
 
   /**
@@ -237,8 +324,8 @@ export class DungeonGenerator {
       'brazier', 'bone_pile', 'broken_pillar', 'supply_crate',
       'candelabra', 'mushroom_cluster'
     ];
-    const wallCount = floorDef.tutorial ? 10 : this.rng.randInt(8, 12);
-    const floorCount = floorDef.tutorial ? 4 : this.rng.randInt(3, 5);
+    const wallCount = floorDef.tutorial ? 10 : this.rng.randInt(12, 16);
+    const floorCount = floorDef.tutorial ? 4 : this.rng.randInt(5, 7);
     const decorCaps = {
       shelf: 2,
       moss_vines: 4,
@@ -361,6 +448,19 @@ export class DungeonGenerator {
       return; // tutorial layout is fully curated — skip the random scatter
     }
 
+    // Give the spawn chamber warm welcoming flanking wall torches so Frame 1 feels alive!
+    if (!floorDef.tutorial && spawnRoom) {
+      const sx = spawnRoom.x, sy = spawnRoom.y, sw = spawnRoom.w;
+      const cx = Math.floor(sx + sw / 2);
+      for (const tx of [Math.max(sx, cx - 1), Math.min(sx + sw - 1, cx + 1)]) {
+        const wt = floor.tileAt(tx, sy - 1);
+        if (wt?.type === TILE.WALL && !wt.decor && !wt.secret) {
+          put(wt, 'wall_torch', true);
+          recordPlacedDecor(wt, 'wall_torch');
+        }
+      }
+    }
+
     let placed = 0;
     const placeDecor = (candidates, target, wall, relaxed = false) => {
       for (const tile of this.rng.shuffle(candidates)) {
@@ -436,7 +536,17 @@ export class DungeonGenerator {
         floor.setTile(rx, ry, TILE.FLOOR);
       }
     }
-    return { x, y, w, h, large };
+    // Architectural room variety: chamfer corners on large halls so chambers feel
+    // handcrafted (octagonal sanctuaries / cathedral halls) instead of generic boxes!
+    let shape = 'rect';
+    if (w >= 6 && h >= 6 && this.rng.chance(0.45)) {
+      shape = 'octagon';
+      const corners = [
+        [x, y], [x + w - 1, y], [x, y + h - 1], [x + w - 1, y + h - 1]
+      ];
+      for (const [cx, cy] of corners) floor.setTile(cx, cy, TILE.VOID);
+    }
+    return { x, y, w, h, large, shape };
   }
 
   /**
@@ -695,41 +805,73 @@ export class DungeonGenerator {
   }
 
   _connectRooms(floor, rooms) {
-    // Simple strategy: connect each room to the next in order; then sprinkle
-    // a couple of extra edges for loops (so layout isn't a pure tree).
-    for (let i = 0; i < rooms.length - 1; i++) {
-      this._corridor(floor, DungeonGenerator._roomCenter(rooms[i]),
-                            DungeonGenerator._roomCenter(rooms[i + 1]));
+    if (rooms.length <= 1) return;
+    const centers = rooms.map((r) => DungeonGenerator._roomCenter(r));
+    const dist = (i, j) => Math.abs(centers[i].x - centers[j].x) + Math.abs(centers[i].y - centers[j].y);
+
+    // Prim's Minimum Spanning Tree: always connect nearest neighboring rooms so we
+    // eliminate long boring empty corridors stretching across opposite corners!
+    const connected = new Set([0]);
+    const edges = new Set();
+    while (connected.size < rooms.length) {
+      let bestA = -1, bestB = -1, bestD = Infinity;
+      for (const a of connected) {
+        for (let b = 0; b < rooms.length; b++) {
+          if (connected.has(b)) continue;
+          const d = dist(a, b);
+          if (d < bestD) { bestD = d; bestA = a; bestB = b; }
+        }
+      }
+      if (bestB < 0) break;
+      connected.add(bestB);
+      const key = bestA < bestB ? `${bestA}-${bestB}` : `${bestB}-${bestA}`;
+      edges.add(key);
+      this._corridor(floor, centers[bestA], centers[bestB], bestD <= 11);
     }
-    const extras = Math.min(2, Math.floor(rooms.length / 4));
-    for (let i = 0; i < extras; i++) {
-      const a = this.rng.pick(rooms);
-      const b = this.rng.pick(rooms);
-      if (a !== b) {
-        this._corridor(floor, DungeonGenerator._roomCenter(a),
-                              DungeonGenerator._roomCenter(b));
+
+    // Add 2–3 short tactical loop corridors between nearby rooms for flanking & pacing.
+    const pairs = [];
+    for (let i = 0; i < rooms.length; i++) {
+      for (let j = i + 1; j < rooms.length; j++) {
+        const key = `${i}-${j}`;
+        if (edges.has(key)) continue;
+        const d = dist(i, j);
+        if (d <= 15) pairs.push({ i, j, d });
       }
     }
-  }
-
-  _corridor(floor, a, b) {
-    // L-shaped, random elbow direction.
-    if (this.rng.chance(0.5)) {
-      this._hLine(floor, a.x, b.x, a.y);
-      this._vLine(floor, a.y, b.y, b.x);
-    } else {
-      this._vLine(floor, a.y, b.y, a.x);
-      this._hLine(floor, a.x, b.x, b.y);
+    pairs.sort((a, b) => a.d - b.d);
+    const loopCount = Math.min(3, Math.max(1, Math.floor(rooms.length / 3)), pairs.length);
+    for (let k = 0; k < loopCount; k++) {
+      const p = pairs[k];
+      this._corridor(floor, centers[p.i], centers[p.j], p.d <= 10);
     }
   }
 
-  _hLine(floor, x1, x2, y) {
-    const [lo, hi] = x1 < x2 ? [x1, x2] : [x2, x1];
-    for (let x = lo; x <= hi; x++) floor.setTile(x, y, TILE.FLOOR);
+  _corridor(floor, a, b, wide = false) {
+    // Short connectors become 2-tile wide arched galleries; longer ones stay crisp 1-tile.
+    const w = wide ? 2 : 1;
+    if (this.rng.chance(0.5)) {
+      this._hLine(floor, a.x, b.x, a.y, w);
+      this._vLine(floor, a.y, b.y, b.x, w);
+    } else {
+      this._vLine(floor, a.y, b.y, a.x, w);
+      this._hLine(floor, a.x, b.x, b.y, w);
+    }
   }
-  _vLine(floor, y1, y2, x) {
+
+  _hLine(floor, x1, x2, y, width = 1) {
+    const [lo, hi] = x1 < x2 ? [x1, x2] : [x2, x1];
+    for (let x = lo; x <= hi; x++) {
+      floor.setTile(x, y, TILE.FLOOR);
+      if (width > 1 && y + 1 < floor.height - 1) floor.setTile(x, y + 1, TILE.FLOOR);
+    }
+  }
+  _vLine(floor, y1, y2, x, width = 1) {
     const [lo, hi] = y1 < y2 ? [y1, y2] : [y2, y1];
-    for (let y = lo; y <= hi; y++) floor.setTile(x, y, TILE.FLOOR);
+    for (let y = lo; y <= hi; y++) {
+      floor.setTile(x, y, TILE.FLOOR);
+      if (width > 1 && x + 1 < floor.width - 1) floor.setTile(x + 1, y, TILE.FLOOR);
+    }
   }
 
   _wrapWithWalls(floor) {
@@ -776,8 +918,10 @@ export class DungeonGenerator {
 
   _spawnEnemies(floor, rooms, spawnRoom, floorDef, enemyDefs) {
     if (floorDef.type === 'forge' || floorDef.enemyCount === 0) return [];
-    const count = floorDef.enemyCount ?? this.balance.dungeon.enemySpawnsPerFloor[floorDef.index] ?? 3;
+    const baseCount = floorDef.enemyCount ?? this.balance.dungeon.enemySpawnsPerFloor[floorDef.index] ?? 3;
     const floorNum = (floorDef.index ?? 0) + 1;
+    // Action-packed pacing: ensure non-tutorial rooms are lively (no dead empty floors!).
+    const count = floorDef.tutorial ? baseCount : Math.min(16, baseCount + (floorNum <= 5 ? 3 : 2));
     const pool = (floorDef.enemyPool || []).filter((id) => {
       const def = enemyDefs[id];
       if (!def || def.spawnWeight === 0) return false;
@@ -804,6 +948,13 @@ export class DungeonGenerator {
     }
 
     const pickRoom = () => {
+      // Populate empty non-spawn rooms first so players never wade through dead rooms!
+      const emptyRooms = roomList.filter((r) => (roomCounts.get(r) || 0) === 0);
+      if (emptyRooms.length) {
+        const room = this.rng.pick(emptyRooms);
+        roomCounts.set(room, 1);
+        return room;
+      }
       const underCap = roomList.filter((r) => (roomCounts.get(r) || 0) < maxPerRoom);
       const pickFrom = underCap.length ? underCap : roomList;
       if (!pickFrom.length) return null;

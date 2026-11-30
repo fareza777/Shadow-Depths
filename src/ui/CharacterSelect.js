@@ -96,6 +96,15 @@ export class CharacterSelect {
     if (CharacterSelect._inside(canvasX, canvasY, b.prev))   { this._prev();  return true; }
     if (CharacterSelect._inside(canvasX, canvasY, b.choose)) { this._choose(); return true; }
     if (CharacterSelect._inside(canvasX, canvasY, b.next))   { this._next();  return true; }
+    // 1b. Optional Iron Seal ascension toggle pill inside dossier.
+    if (this._sealBtnRect && CharacterSelect._inside(canvasX, canvasY, this._sealBtnRect)) {
+      const maxSeal = this.meta?.maxUnlockedIronSeal?.() || 0;
+      if (maxSeal > 0 && this.meta) {
+        const cur = Number(this.meta.state?.settings?.ironSeal || 0);
+        this.meta.setSetting('ironSeal', (cur + 1) % (maxSeal + 1));
+      }
+      return true;
+    }
     // 2. Whole carousel area — left half = prev, right half = next.
     //    Generous hit zones make this work even on very small screens
     //    where the labelled side buttons are hard to hit accurately.
@@ -154,7 +163,9 @@ export class CharacterSelect {
   render(renderer) {
     if (!this.open) return;
     const screenH = Layout.canvasH || CANVAS_HEIGHT;
-    const uiKey = `char-ui|${this.index}|${CANVAS_WIDTH}|${screenH}|${Layout.dpr || 1}`;
+    const seal = Number(this.meta?.state?.settings?.ironSeal || 0);
+    const mastery = this.meta?.heroMasteryInfo?.(this.currentKind());
+    const uiKey = `char-ui|${this.index}|${CANVAS_WIDTH}|${screenH}|${Layout.dpr || 1}|s${seal}|m${mastery?.rank || 1}:${mastery?.into || 0}`;
     const paintStatic = () => {
       drawIronPanel(renderer.ctx, 0, 0, CANVAS_WIDTH, screenH);
       this._renderHeader(renderer);
@@ -407,11 +418,32 @@ export class CharacterSelect {
     drawWrappedCenteredText(ctx, tip, CANVAS_WIDTH / 2, y + 36, w - 36,
       uiSize(10.5), 18, FONT_BODY, IRON_PALETTE.bone);
 
-    const torchNote = `Starting Vision: ${def.stats.torchRadius} tiles  ·  Role: ${(def.role || 'Wanderer').toUpperCase()}`;
-    r.drawText(torchNote, CANVAS_WIDTH / 2, y + h - 18, {
-      size: uiSize(8.5), align: 'center', baseline: 'middle',
-      family: FONT_MONO, color: IRON_PALETTE.boneDim
-    });
+    const mastery = this.meta?.heroMasteryInfo?.(def.kind) || { rank: 1, into: 0, need: 100 };
+    const maxSeal = this.meta?.maxUnlockedIronSeal?.() || 0;
+    const curSeal = Number(this.meta?.state?.settings?.ironSeal || 0);
+    const badgeY = y + h - 22;
+    const masteryText = `MASTERY LV ${mastery.rank}/10  (${mastery.into}/${mastery.need} XP)`;
+    if (maxSeal > 0) {
+      r.drawText(masteryText, x + 14, badgeY, {
+        size: uiSize(8), bold: true, align: 'left', baseline: 'middle',
+        family: FONT_MONO, color: IRON_PALETTE.brass
+      });
+      const sw = 122, sh = 20;
+      const sx = x + w - sw - 10, sy = badgeY - sh / 2;
+      this._sealBtnRect = { x: sx, y: sy, w: sw, h: sh };
+      drawIronPlate(ctx, sx, sy, sw, sh, { rivets: false, glow: curSeal > 0 ? '#ff9440' : null });
+      r.drawText(curSeal > 0 ? `SEAL ${curSeal}/${maxSeal} · +${curSeal * 25}%` : `IRON SEAL: OFF`, sx + sw / 2, badgeY, {
+        size: uiSize(7.5), bold: true, align: 'center', baseline: 'middle',
+        family: FONT_MONO, color: curSeal > 0 ? '#ffd080' : IRON_PALETTE.boneDim
+      });
+    } else {
+      this._sealBtnRect = null;
+      const torchNote = `${masteryText}  ·  VISION ${def.stats.torchRadius}T`;
+      r.drawText(torchNote, CANVAS_WIDTH / 2, badgeY, {
+        size: uiSize(8), bold: true, align: 'center', baseline: 'middle',
+        family: FONT_MONO, color: IRON_PALETTE.brass
+      });
+    }
   }
 
   _renderSpellCard(r, def, y) {

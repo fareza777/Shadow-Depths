@@ -76,8 +76,18 @@ export class Player extends Entity {
       turnsUsed: 0,
       floorsCleared: 0,
       perfectFloors: 0,
+      maxStreak: 0,
+      bountiesCleared: 0,
       killedBy: null
     };
+    /** Dedicated key pocket so Vault Keys never eat bag slots. */
+    this.vaultKeys = 0;
+    /** Combat Momentum Streak (x2..x5) and Resolve Gauge (0..100 for Overdrive). */
+    this.comboStreak = 0;
+    this._turnsSinceCombat = 0;
+    this.resolve = 0;
+    /** Active Duo Synergy ids (e.g. 'juggernaut', 'executioner', 'sentinel', 'wildfire'). */
+    this.duoSynergies = [];
 
     /** Effective revive charm uses remaining this run. */
     this.reviveCharges = 0;
@@ -405,12 +415,15 @@ export class Player extends Entity {
     return resolvePlayerSpriteKey(this.weapon);
   }
 
-  /** Replace the cached skill-tag synergy bonuses (recomputed when skills change). */
-  setSynergyMods(mods) {
+  /** Replace the cached skill-tag synergy bonuses & unlocked Duo Synergies. */
+  setSynergyMods(mods, duos = null) {
     this.synergyMods = {
       atk: mods?.atk || 0, def: mods?.def || 0,
       dex: mods?.dex || 0, critBonus: mods?.critBonus || 0
     };
+    if (Array.isArray(duos)) {
+      this.duoSynergies = duos.map((d) => (typeof d === 'string' ? d : d.id)).filter(Boolean);
+    }
   }
 
   /** Calculated values used by HUD + tooltips. */
@@ -448,6 +461,40 @@ export class Player extends Entity {
     return base + (this.skillRangeBonus || 0);
   }
 
+  /** Classify equipped weapon into a tactical moveset archetype. */
+  weaponArchetype() {
+    if (this.effectiveRange() > 1) return 'ranged';
+    const raw = `${this.weapon?.id || ''} ${this.weapon?.name || ''}`.toLowerCase();
+    if (/spear|halberd|lance|pike|glaive|trident|polearm/.test(raw)) return 'spear';
+    if (/greatsword|claymore|greataxe|axe|cleaver|scythe|zweihander|bastard|broad/.test(raw)) return 'greatsword';
+    if (/hammer|mace|maul|flail|club|morningstar|cudgel/.test(raw)) return 'hammer';
+    if (/dagger|dirk|kris|knife|stiletto|twin|rapier|saber|fang|talon/.test(raw)) return 'dagger';
+    return 'sword';
+  }
+
+  /** Build Resolve gauge (0..100). At 100, the hero's skill upgrades to OVERDRIVE! */
+  addResolve(amount) {
+    if (!amount || amount <= 0) return this.resolve || 0;
+    this.resolve = Math.min(100, (this.resolve || 0) + Math.round(amount));
+    this._turnsSinceCombat = 0;
+    return this.resolve;
+  }
+
+  /** Increment combat momentum streak (cap x5) and track run peak. */
+  bumpStreak() {
+    this.comboStreak = Math.min(5, (this.comboStreak || 0) + 1);
+    this._turnsSinceCombat = 0;
+    if (this.comboStreak > (this.runStats.maxStreak || 0)) {
+      this.runStats.maxStreak = this.comboStreak;
+    }
+    return this.comboStreak;
+  }
+
+  /** Reset combat momentum streak (on taking an unguarded blow or idling out of combat). */
+  resetStreak() {
+    this.comboStreak = 0;
+  }
+
   /**
    * Called by CombatSystem when this player kills an enemy.
    * @returns {number} number of levels gained from the resulting XP grant
@@ -456,19 +503,23 @@ export class Player extends Entity {
    */
   recordKill(enemy) {
     this.runStats.enemiesDefeated += 1;
-    const levels = this.gainXP(enemy.xpReward || 0);
+    const streakMul = this.comboStreak >= 2
+      ? (1 + Math.min(0.4, (this.comboStreak - 1) * 0.1))
+      : 1;
+    const baseXp = enemy.xpReward || 0;
+    const levels = this.gainXP(streakMul > 1 ? Math.round(baseXp * streakMul) : baseXp);
     if (enemy.goldDrop) {
       const min = enemy.goldDrop[0] ?? 0;
       const max = enemy.goldDrop[1] ?? min;
       // Note: deterministic gold pick happens upstream so result is
       // reproducible; here we just credit a pre-rolled value if given.
       if (typeof enemy._rolledGold === 'number') {
-        const g = Math.round(enemy._rolledGold * relicGoldMul(this));
+        const g = Math.round(enemy._rolledGold * relicGoldMul(this) * streakMul);
         this.gold += g;
         this.runStats.goldCollected += g;
       } else {
         // Fallback if combat didn't pre-roll.
-        const g = Math.round(Math.floor((min + max) / 2) * relicGoldMul(this));
+        const g = Math.round(Math.floor((min + max) / 2) * relicGoldMul(this) * streakMul);
         this.gold += g;
         this.runStats.goldCollected += g;
       }

@@ -28,14 +28,17 @@ export class SpellSystem {
     const needsCombat = COMBAT_ONLY_SPELLS.has(kind);
     const target = needsTarget ? this._targetFor(kind, def) : null;
     const inCombat = this._inCombat();
+    const overdrive = (player.resolve || 0) >= 100;
+    const canOverdrive = overdrive && inCombat && (!needsTarget || !!target);
     return {
       ...def,
       baseCooldown: def.cooldown,
       cooldown,
       inCombat,
-      ready: cooldown <= 0
+      overdrive,
+      ready: canOverdrive || (cooldown <= 0
         && (!needsTarget || !!target)
-        && (!needsCombat || inCombat),
+        && (!needsCombat || inCombat)),
       target
     };
   }
@@ -52,10 +55,12 @@ export class SpellSystem {
       return false;
     }
 
+    const isOverdrive = !!state.overdrive;
     const kind = player.heroKind || heroKind;
-    const power = player.magicPower || 0;
+    const power = (player.magicPower || 0) + (isOverdrive ? 4 : 0);
+    const dmgMul = isOverdrive ? 1.65 : 1;
     let used = false;
-    let fx = { kind, name: state.name, color: state.color };
+    let fx = { kind, name: state.name, color: isOverdrive ? '#ffe082' : state.color, overdrive: isOverdrive };
 
     if (kind === 'vigil') {
       const missing = player.stats.hpMax - player.stats.hp;
@@ -146,6 +151,31 @@ export class SpellSystem {
     }
 
     if (!used) return false;
+    if (isOverdrive) {
+      player.resolve = 0;
+      this.bus.emit('combat:overdrive', { entity: player, name: `${state.name} OVERDRIVE!` });
+      // Overdrive shockwave: blasts & pushes back all adjacent non-boss foes!
+      const floor = this.getFloor();
+      if (floor) {
+        const waveDmg = Math.max(4, Math.round(player.totalAtk() * 0.85 * dmgMul));
+        for (const e of [...floor.enemies()]) {
+          if (e.isDead) continue;
+          const d = Math.max(Math.abs(e.x - player.x), Math.abs(e.y - player.y));
+          if (d <= 2) {
+            const dealt = this._dealSpellDamage(e, waveDmg, `${state.name} Overdrive`);
+            if (!e.isDead && !e.defId?.startsWith('boss_') && typeof this.combat?._tryKnockback === 'function') {
+              this.combat._tryKnockback(player, e, dealt, { floor, floorIndex: this.getFloorIndex() });
+            }
+          }
+        }
+      }
+      // Defensive heroes also receive an emergency Resolve surge heal.
+      if (COMBAT_ONLY_SPELLS.has(kind)) {
+        const surgeHeal = Math.max(3, Math.round(player.stats.hpMax * 0.14));
+        const h = player.heal(surgeHeal);
+        if (h > 0) this.bus.emit('entity:healed', { entity: player, amount: h, source: 'overdrive' });
+      }
+    }
     const cd = Math.max(3, state.baseCooldown - (player.spellCooldownReduction || 0));
     player.spellCooldown = cd + 1;
     this.bus.emit('spell:cast', { entity: player, spell: state.name, fx });

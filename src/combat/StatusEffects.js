@@ -182,6 +182,13 @@ registerStatus({
 });
 
 registerStatus({
+  id: 'def_debuff', name: 'Shattered',
+  description: 'Armor cracked — defense reduced.',
+  color: '#e8c47a', iconKey: 'fx_def_debuff', stackPolicy: 'refresh',
+  modifierDef(_e, eff) { return -(eff.value || 1); }
+});
+
+registerStatus({
   id: 'def_buff', name: 'Iron Skin',
   description: 'Defense increased.',
   color: '#5a8ed8', iconKey: 'fx_def_buff', stackPolicy: 'refresh',

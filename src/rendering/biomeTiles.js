@@ -927,16 +927,24 @@ export function drawBiomeWall(ctx, ox, oy, size, tileX, tileY, biomeId) {
 
   biome.wall(ctx, ox, oy, size, tileX, tileY);
 
-  // Universal cap + shadow + side bevels.
+  // 2.5D 3/4 architectural facade: illuminated crown cap + shadowed masonry band
+  // + recessed plinth + side bevels (baked once into the 32-tile bitmap atlas).
   const pal = biome.palette;
   const cap = pal.wallCap || '#ffffff';
-  const capOp = pal.wallCapOpacity != null ? pal.wallCapOpacity : 0.35;
-  R(ctx, ox, oy, s, 0, 0, 32, 1.4, cap, capOp);
-  R(ctx, ox, oy, s, 0, 1.4, 32, 0.6, cap, capOp * 0.4);
-  R(ctx, ox, oy, s, 0, 28, 32, 4, '#000', 0.55);
-  R(ctx, ox, oy, s, 0, 30, 32, 2, '#000', 0.75);
-  R(ctx, ox, oy, s, 0, 0, 0.8, 32, '#000', 0.4);
-  R(ctx, ox, oy, s, 31.2, 0, 0.8, 32, '#000', 0.4);
+  const capOp = pal.wallCapOpacity != null ? pal.wallCapOpacity : 0.38;
+  // Upper crown highlight catching overhead torchlight
+  R(ctx, ox, oy, s, 0, 0, 32, 2.0, cap, Math.min(0.8, capOp * 1.15));
+  R(ctx, ox, oy, s, 0, 2.0, 32, 1.0, cap, capOp * 0.45);
+  // Subtle upper-to-lower facade step (reads as true 3/4 wall face)
+  R(ctx, ox, oy, s, 0, 12.5, 32, 1.2, '#000', 0.34);
+  R(ctx, ox, oy, s, 0, 13.7, 32, 0.8, cap, capOp * 0.22);
+  R(ctx, ox, oy, s, 0, 14, 32, 14, '#000', 0.18);
+  // Deep carved plinth base grounding wall into floor
+  R(ctx, ox, oy, s, 0, 26.5, 32, 5.5, '#000', 0.56);
+  R(ctx, ox, oy, s, 0, 29.5, 32, 2.5, '#000', 0.78);
+  // Side mortar bevels
+  R(ctx, ox, oy, s, 0, 0, 1.0, 32, '#000', 0.42);
+  R(ctx, ox, oy, s, 31.0, 0, 1.0, 32, '#000', 0.42);
 }
 
 /**

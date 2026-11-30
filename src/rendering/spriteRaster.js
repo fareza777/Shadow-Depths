@@ -44,7 +44,8 @@ export function rasterPreload(cacheKey, buildSVG) {
 
 /** Backing-store pixel size to bake for a `size` logical-px destination. */
 export function bakePx(size) {
-  return Math.max(4, Math.round(size * (Layout.dpr || 1)));
+  const zoom = Math.max(1, Math.min(2, Layout.worldZoom || 1.48));
+  return Math.max(4, Math.min(256, Math.round(size * (Layout.dpr || 1) * zoom)));
 }
 
 /**

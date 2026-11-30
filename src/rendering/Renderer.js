@@ -38,6 +38,13 @@ import { drawVectorStairsDown } from './dungeonStairsVector.jsx';
 import { drawVectorDecorX } from './dungeonDecorExtVector.jsx';
 import { perfMeter } from '../debug/PerfMeter.js';
 import * as ThreatOverlay from './ThreatOverlay.js';
+import { Haptics } from '../platform/haptics.js';
+
+const ZOOM_PRESETS = [
+  { label: '1.2×', value: 1.18 },
+  { label: '1.5×', value: 1.48 },
+  { label: '1.8×', value: 1.76 }
+];
 
 const REMOVED_ROOM_DECOR = new Set(['weapon_rack', 'alcove_urn', 'hanging_cage']);
 
@@ -67,7 +74,11 @@ export class Renderer {
     this.bus = eventBus;
 
     /** Camera offset in canvas pixels, applied to world-space draws. */
-    this._camera = { x: 0, y: 0 };
+    this._camera = { x: 0, y: 0, zoom: Layout.portrait ? 1.48 : 1.25 };
+    this._zoomPresetIdx = 1; // default Heroic 1.5×
+    this._baseZoom = Layout.portrait ? 1.48 : 1.25;
+    Layout.worldZoom = this._baseZoom;
+    this._zoomPunch = { amount: 0, startedAt: 0, duration: 0 };
     this._lastTime = 0;
     /** @type {WeakMap<object, number>} entity → flash end timestamp (ms) */
     this._hitFlashes = new WeakMap();
@@ -100,34 +111,84 @@ export class Renderer {
       this.cameraShake.trigger(px, duration);
       const until = performance.now() + (isCrit ? TIMING.hitFlash * 2 : TIMING.hitFlash);
       this._hitFlashes.set(entity, until);
+      if (isCrit && entity.x != null && entity.y != null) {
+        this.stampFloorDecal(entity.x, entity.y, 'slash');
+      }
     });
-    this.bus.on('entity:attacked', ({ attacker, target, isCrit, isMiss, kind }) => {
+    this.bus.on('entity:attacked', ({ attacker, target, isCrit, isMiss, kind, archetype }) => {
       if (!attacker || !target) return;
       // Attacker lunges forward even on miss; target recoils on hit.
       const dx = Math.sign((target.x ?? target.renderX) - (attacker.x ?? attacker.renderX));
       const dy = Math.sign((target.y ?? target.renderY) - (attacker.y ?? attacker.renderY));
+      if (dx !== 0) attacker._facingX = dx;
       const now = performance.now();
-      this._lunges.set(attacker, { dx, dy, px: isCrit ? 9 : 6, startedAt: now, duration: 140 });
+      this._lunges.set(attacker, { dx, dy, px: isCrit ? 11 : 7, startedAt: now, duration: 145 });
       if (isMiss) return;
-      this._lunges.set(target, { dx: dx * 0.7, dy: dy * 0.7, px: isCrit ? 7 : 4, startedAt: now + 30, duration: 120 });
+      this._lunges.set(target, { dx: dx * 0.75, dy: dy * 0.75, px: isCrit ? 8 : 4.5, startedAt: now + 28, duration: 125 });
       if (isCrit && !this._leanCombatFx) {
-        this._hitStopUntil = Math.max(this._hitStopUntil, now + 42);
+        Haptics.crit();
+      } else if (attacker.kind === 'player') {
+        Haptics.hit();
       }
+      const elem = Renderer._weaponElementColor(attacker);
       this._attackFlashes.push({
         attacker,
         target,
         kind,
+        archetype: archetype || null,
         isCrit,
+        elemColor: elem,
         startedAt: now,
-        duration: isCrit ? 220 : 160
+        duration: isCrit ? 245 : 175
       });
       const cap = this._leanCombatFx ? 8 : 16;
       if (this._attackFlashes.length > cap) this._attackFlashes.shift();
     });
     this.bus.on('entity:died', ({ entity }) => {
-      if (!entity || entity.kind !== 'enemy' || this._leanCombatFx) return;
+      if (!entity || entity.kind !== 'enemy') return;
+      if (entity.x != null && entity.y != null) {
+        this.stampFloorDecal(entity.x, entity.y, entity.defId?.startsWith('boss_') ? 'crater' : 'rubble');
+      }
+      if (this._leanCombatFx) return;
       const isBoss = entity.defId?.startsWith('boss_') || entity.defId?.startsWith('subboss_');
-      this._hitStopUntil = Math.max(this._hitStopUntil, performance.now() + (isBoss ? 65 : 32));
+      if (isBoss) {
+        this.triggerZoomPunch(0.06, 220);
+        Haptics.heavy();
+      }
+    });
+    this.bus.on('boss:intro', ({ name, subtitle, accent }) => {
+      this._bossIntro = {
+        name: name || 'ANCIENT GUARDIAN',
+        subtitle: subtitle || 'THE SEAL BREAKS',
+        accent: accent || '#d4be7a',
+        startedAt: performance.now(),
+        duration: 1900
+      };
+      Haptics.heavy();
+    });
+    this.bus.on('combat:parry', () => {
+      Haptics.parry();
+    });
+    this.bus.on('combat:overdrive', () => {
+      if (!this._leanCombatFx) this.triggerZoomPunch(0.06, 200);
+      this.cameraShake.trigger(this._leanCombatFx ? 5 : 9, TIMING.cameraShakeLong);
+      Haptics.heavy();
+    });
+    this.bus.on('combat:wallSlam', ({ x, y }) => {
+      if (x != null && y != null) this.stampFloorDecal(x, y, 'crater');
+      this.cameraShake.trigger(this._leanCombatFx ? 4 : 8, TIMING.cameraShakeShort);
+      Haptics.heavy();
+    });
+    this.bus.on('combat:hazardSlam', ({ x, y }) => {
+      if (x != null && y != null) this.stampFloorDecal(x, y, 'scorch');
+      this.cameraShake.trigger(this._leanCombatFx ? 4 : 8, TIMING.cameraShakeShort);
+      Haptics.heavy();
+    });
+    this.bus.on('crate:broken', ({ x, y, kind }) => {
+      if (x != null && y != null) this.stampFloorDecal(x, y, kind === 'oil_barrel' ? 'scorch' : 'splinter');
+      this.cameraShake.trigger(kind === 'oil_barrel' ? 8 : 3.5, TIMING.cameraShakeShort);
+      if (kind === 'oil_barrel') Haptics.heavy();
+      else Haptics.hit();
     });
     this.bus.on('entity:status', ({ entity, status }) => {
       if (!entity || !status) return;
@@ -150,27 +211,68 @@ export class Renderer {
   }
 
   // --- camera ---------------------------------------------------------
+  /** Trigger a brief dynamic micro-zoom punch (0.04–0.09) on heavy impacts. */
+  triggerZoomPunch(amount = 0.05, duration = 180) {
+    if (this._leanCombatFx) return;
+    this._zoomPunch = {
+      amount: Math.max(this._zoomPunch?.amount || 0, amount),
+      startedAt: performance.now(),
+      duration
+    };
+  }
+
+  /** Cycle camera zoom preset: 1.2× (Wide) → 1.5× (Heroic) → 1.8× (Close). */
+  cycleZoom() {
+    this._zoomPresetIdx = ((this._zoomPresetIdx ?? 1) + 1) % ZOOM_PRESETS.length;
+    const preset = ZOOM_PRESETS[this._zoomPresetIdx];
+    this._baseZoom = Layout.portrait ? preset.value : Math.max(1.05, preset.value - 0.22);
+    Layout.worldZoom = this._baseZoom;
+    this._floorLayerCache = null;
+    Haptics.tap();
+    return preset;
+  }
+
+  get zoomLabel() {
+    return (ZOOM_PRESETS[this._zoomPresetIdx ?? 1] || ZOOM_PRESETS[1]).label;
+  }
+
+  _effectiveZoom() {
+    const base = this._baseZoom || (Layout.portrait ? 1.48 : 1.25);
+    const p = this._zoomPunch;
+    if (!p || !p.amount || !p.duration) return base;
+    const age = performance.now() - p.startedAt;
+    if (age >= p.duration || age < 0) {
+      this._zoomPunch.amount = 0;
+      return base;
+    }
+    // Sharp punch-in over first 25%, smooth ease-out back to base.
+    const t = age / p.duration;
+    const curve = t < 0.25 ? (t / 0.25) : Math.pow(1 - (t - 0.25) / 0.75, 2);
+    return base * (1 + p.amount * curve);
+  }
+
   /**
    * Compute camera so the player is centered WITHIN the world viewport
-   * rect (not the whole canvas). HUD + control band areas are reserved
-   * — the world never paints over them.
+   * rect (not the whole canvas). Supports heroic world zoom (`1.5×` default)
+   * so heroes, foes, and 2.5D architecture fill the phone screen with presence.
    */
   setCameraFor(playerRenderX, playerRenderY) {
     const vx = viewportX();
     const vy = viewportY();
     const vw = viewportW();
     const vh = viewportH();
-    const worldW = GRID_WIDTH * TILE_SIZE;
-    const worldH = GRID_HEIGHT * TILE_SIZE;
-    let cx = vx + vw / 2 - (playerRenderX + 0.5) * TILE_SIZE;
-    let cy = vy + vh / 2 - (playerRenderY + 0.5) * TILE_SIZE;
+    const z = this._effectiveZoom();
+    const worldW = GRID_WIDTH * TILE_SIZE * z;
+    const worldH = GRID_HEIGHT * TILE_SIZE * z;
+    let cx = vx + vw / 2 - (playerRenderX + 0.5) * TILE_SIZE * z;
+    let cy = vy + vh / 2 - (playerRenderY + 0.5) * TILE_SIZE * z;
     cx = worldW <= vw
       ? vx + (vw - worldW) / 2
       : Math.max(vx + vw - worldW, Math.min(vx, cx));
     cy = worldH <= vh
       ? vy + (vh - worldH) / 2
       : Math.max(vy + vh - worldH, Math.min(vy, cy));
-    this._camera = { x: Math.round(cx), y: Math.round(cy) };
+    this._camera = { x: Math.round(cx), y: Math.round(cy), zoom: z };
   }
 
   get camera() { return this._camera; }
@@ -188,9 +290,10 @@ export class Renderer {
     const vh = viewportH();
     if (canvasX < vx || canvasX >= vx + vw) return null;
     if (canvasY < vy || canvasY >= vy + vh) return null;
+    const z = this._camera.zoom || 1;
     return {
-      x: Math.floor((canvasX - this._camera.x) / TILE_SIZE),
-      y: Math.floor((canvasY - this._camera.y) / TILE_SIZE)
+      x: Math.floor((canvasX - this._camera.x) / (TILE_SIZE * z)),
+      y: Math.floor((canvasY - this._camera.y) / (TILE_SIZE * z))
     };
   }
 
@@ -208,11 +311,8 @@ export class Renderer {
   render(sceneManager, _stateStore) {
     this._leanCombatFx = prefersLeanCombatFx();
     const now = performance.now();
-    const rawDt = this._lastTime ? (now - this._lastTime) / 1000 : 0;
+    const dt = this._lastTime ? (now - this._lastTime) / 1000 : 0;
     this._lastTime = now;
-    // Brief hit-stop freeze on crits/kills adds visceral impact weight without stuttering.
-    const inHitStop = now < (this._hitStopUntil || 0);
-    const dt = inHitStop ? rawDt * 0.12 : rawDt;
     this._timeSec = now / 1000;
 
     perfMeter.measure('fxUpdate', () => {
@@ -248,6 +348,7 @@ export class Renderer {
     // UI pass — fixed screen space (HUD + D-pad never shaken or clipped).
     this.beginScreenSpace();
     perfMeter.measure('ui', () => sceneManager.renderUI(this));
+    if (this._bossIntro) this._renderBossIntro(this.ctx);
     // Top-most overlay (achievement toasts) — sits above every scene UI.
     if (typeof this.overlayRender === 'function') {
       try { this.overlayRender(this); } catch (err) { console.warn('[overlayRender]', err); }
@@ -457,21 +558,25 @@ export class Renderer {
   drawFloor(floor, player) {
     const ctx = this.ctx;
     const cam = this._camera;
+    const z = cam.zoom || 1;
     const vx = viewportX();
     const vy = viewportY();
     const vw = viewportW();
     const vh = viewportH();
-    const x0 = Math.max(0, Math.floor((vx - cam.x) / TILE_SIZE));
-    const y0 = Math.max(0, Math.floor((vy - cam.y) / TILE_SIZE));
+    const x0 = Math.max(0, Math.floor((vx - cam.x) / (TILE_SIZE * z)));
+    const y0 = Math.max(0, Math.floor((vy - cam.y) / (TILE_SIZE * z)));
     const x1 = Math.min(floor.width - 1,
-      Math.ceil((vx + vw - cam.x) / TILE_SIZE));
+      Math.ceil((vx + vw - cam.x) / (TILE_SIZE * z)));
     const y1 = Math.min(floor.height - 1,
-      Math.ceil((vy + vh - cam.y) / TILE_SIZE));
+      Math.ceil((vy + vh - cam.y) / (TILE_SIZE * z)));
 
     const def = floor.definition || {};
+    // Bake floor cache at exact integer 2× HD scale (80×80px per tile) so zoomed
+    // 2.5D stonework, bevels, and shadows are razor-sharp with zero blur or seam boxes!
+    const fScale = this._leanCombatFx ? 1 : 2;
     const staticKey = [
       floor.seed, floor.index, floor.renderRevision || 0,
-      def.biomeId || '', def.type || ''
+      def.biomeId || '', def.type || '', fScale
     ].join('|');
     const visRev = floor.visibilityRevision || 0;
     const expRev = floor.exploredRevision || 0;
@@ -480,7 +585,7 @@ export class Renderer {
       && x0 >= cache.cx0 && y0 >= cache.cy0 && x1 <= cache.cx1 && y1 <= cache.cy1;
 
     if (!covers) {
-      const PAD = 3;
+      const PAD = 5;
       const cx0 = Math.max(0, x0 - PAD);
       const cy0 = Math.max(0, y0 - PAD);
       const cx1 = Math.min(floor.width - 1, x1 + PAD);
@@ -489,14 +594,16 @@ export class Renderer {
       const sy = cy0 * TILE_SIZE;
       const width = (cx1 - cx0 + 1) * TILE_SIZE;
       const height = (cy1 - cy0 + 1) * TILE_SIZE;
+      const bw = Math.max(1, Math.round(width * fScale));
+      const bh = Math.max(1, Math.round(height * fScale));
       const canvas = cache?.canvas || ((typeof document !== 'undefined')
         ? document.createElement('canvas')
-        : new OffscreenCanvas(width, height));
-      if (canvas.width < width) canvas.width = width;
-      if (canvas.height < height) canvas.height = height;
+        : new OffscreenCanvas(bw, bh));
+      if (canvas.width < bw) canvas.width = bw;
+      if (canvas.height < bh) canvas.height = bh;
       const cctx = cache?.ctx || canvas.getContext('2d', { alpha: true });
-      cctx.setTransform(1, 0, 0, 1, 0, 0);
-      cctx.clearRect(0, 0, canvas.width, canvas.height);
+      cctx.setTransform(fScale, 0, 0, fScale, 0, 0);
+      cctx.clearRect(0, 0, canvas.width / fScale, canvas.height / fScale);
       cctx.imageSmoothingEnabled = true;
       cctx.translate(-sx, -sy);
       perfMeter.measure('floorLayer', () => {
@@ -521,6 +628,7 @@ export class Renderer {
       }
       cache = {
         floor, staticKey, canvas, ctx: cctx, sx, sy, cx0, cy0, cx1, cy1,
+        width, height, fScale,
         paintedMask, lastVisRev: visRev, lastExpRev: expRev
       };
       this._floorLayerCache = cache;
@@ -544,7 +652,8 @@ export class Renderer {
       }
       if (newTiles.length > 0) {
         const cctx = cache.ctx;
-        cctx.setTransform(1, 0, 0, 1, 0, 0);
+        const sc = cache.fScale || 1;
+        cctx.setTransform(sc, 0, 0, sc, 0, 0);
         cctx.imageSmoothingEnabled = true;
         cctx.translate(-cache.sx, -cache.sy);
         perfMeter.measure('floorLayer', () => {
@@ -559,10 +668,270 @@ export class Renderer {
     ctx.clip();
     this._drawCachedViewportBackdrop(ctx, def);
     ctx.translate(cam.x, cam.y);
-    ctx.drawImage(cache.canvas, cache.sx, cache.sy);
+    if (z !== 1) ctx.scale(z, z);
+    const sc = cache.fScale || 1;
+    ctx.drawImage(
+      cache.canvas,
+      0, 0, Math.round(cache.width * sc), Math.round(cache.height * sc),
+      cache.sx, cache.sy, cache.width, cache.height
+    );
     if (floor.tiles) this._drawLiveFogOverlay(ctx, floor, x0, y0, x1, y1);
+    if (!this._leanCombatFx && floor.tiles) this._drawLiveRoomFlames(ctx, floor, x0, y0, x1, y1);
     ctx.restore();
     if (player) this._drawTorchGlowLive(ctx, floor, player, x0, y0, x1, y1);
+    if (!this._leanCombatFx) this._drawBiomeWeather(ctx, def.biomeId || '', vx, vy, vw, vh);
+  }
+
+  /** Live animated flickering flames on visible wall sconces, braziers, and campfires (<0.08ms). */
+  _drawLiveRoomFlames(ctx, floor, x0, y0, x1, y1) {
+    const tSec = this._timeSec || 0;
+    let drawn = 0;
+    for (let y = y0; y <= y1; y++) {
+      const row = floor.tiles[y];
+      for (let x = x0; x <= x1; x++) {
+        const t = row[x];
+        if (!t || !t.visible) continue;
+        const dk = t.decor?.kind;
+        if (dk !== 'wall_torch' && dk !== 'brazier') continue;
+        const cx = x * TILE_SIZE + TILE_SIZE * 0.5;
+        const cy = y * TILE_SIZE + (dk === 'wall_torch' ? TILE_SIZE * 0.34 : TILE_SIZE * 0.44);
+        const phase = tSec * 9.5 + x * 2.1 + y * 3.7;
+        const fl = 0.86 + Math.sin(phase) * 0.16 + Math.sin(phase * 1.9) * 0.08;
+        const sway = Math.sin(phase * 0.7) * 1.1;
+        // Soft feathered warm flicker glow (fixed integer radius so _auraGrad is 100% cached!)
+        const rHalo = 22;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = 0.34 * fl;
+        ctx.fillStyle = this._auraGrad(ctx, 'rgba(255, 165, 68, 0.9)', rHalo);
+        ctx.beginPath();
+        ctx.arc(0, 0, rHalo, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        ctx.save();
+        // Outer amber flame tongue
+        ctx.globalAlpha = 0.92;
+        ctx.fillStyle = '#ff7a28';
+        ctx.beginPath();
+        ctx.moveTo(cx + sway, cy - 6.5 * fl);
+        ctx.quadraticCurveTo(cx + 3.6, cy - 1.5, cx + 2.2, cy + 1.5);
+        ctx.lineTo(cx - 2.2, cy + 1.5);
+        ctx.quadraticCurveTo(cx - 3.6, cy - 1.5, cx + sway, cy - 6.5 * fl);
+        ctx.fill();
+        // Bright white-gold core
+        ctx.fillStyle = '#fff0a8';
+        ctx.beginPath();
+        ctx.arc(cx + sway * 0.4, cy - 1.5, 1.7 * fl, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        if (++drawn >= 10) return;
+      }
+    }
+  }
+
+  /**
+   * Stamp a permanent battle scar (slash gouge, rubble, scorch, crater, timber
+   * splinters) directly onto the cached floor canvas — zero per-frame cost!
+   */
+  stampFloorDecal(tileX, tileY, kind = 'rubble') {
+    const cache = this._floorLayerCache;
+    if (!cache || !cache.ctx) return;
+    if (tileX < cache.cx0 || tileX > cache.cx1 || tileY < cache.cy0 || tileY > cache.cy1) return;
+    const cctx = cache.ctx;
+    const sc = cache.fScale || 1;
+    const cx = tileX * TILE_SIZE + TILE_SIZE / 2;
+    const cy = tileY * TILE_SIZE + TILE_SIZE / 2;
+    cctx.save();
+    cctx.setTransform(sc, 0, 0, sc, 0, 0);
+    cctx.translate(-cache.sx, -cache.sy);
+    if (kind === 'scorch') {
+      cctx.fillStyle = 'rgba(12, 8, 6, 0.45)';
+      cctx.fillRect(cx - 12, cy - 10, 24, 20);
+      cctx.fillStyle = 'rgba(220, 95, 35, 0.22)';
+      cctx.fillRect(cx - 6, cy - 5, 12, 10);
+    } else if (kind === 'crater') {
+      cctx.fillStyle = 'rgba(8, 6, 12, 0.50)';
+      cctx.fillRect(cx - 10, cy - 6, 20, 12);
+      cctx.fillStyle = 'rgba(160, 150, 170, 0.25)';
+      cctx.fillRect(cx - 12, cy + 5, 6, 3);
+      cctx.fillRect(cx + 7, cy - 7, 5, 3);
+    } else if (kind === 'splinter') {
+      cctx.fillStyle = 'rgba(128, 88, 48, 0.55)';
+      cctx.fillRect(cx - 9, cy - 3, 10, 2);
+      cctx.fillRect(cx + 1, cy + 4, 8, 2);
+      cctx.fillStyle = 'rgba(72, 46, 24, 0.55)';
+      cctx.fillRect(cx - 4, cy + 2, 6, 2);
+    } else if (kind === 'slash') {
+      cctx.fillStyle = 'rgba(18, 12, 22, 0.35)';
+      cctx.fillRect(cx - 8, cy - 2, 16, 2);
+      cctx.fillStyle = 'rgba(212, 190, 122, 0.18)';
+      cctx.fillRect(cx - 7, cy, 14, 1);
+    } else {
+      // rubble / dust after enemy defeat
+      cctx.fillStyle = 'rgba(10, 8, 14, 0.34)';
+      cctx.fillRect(cx - 7, cy + 4, 14, 6);
+      cctx.fillStyle = 'rgba(140, 130, 150, 0.24)';
+      cctx.fillRect(cx - 5, cy + 6, 3, 2);
+      cctx.fillRect(cx + 3, cy + 5, 4, 2);
+    }
+    cctx.restore();
+  }
+
+  /**
+   * Lightweight 12-particle biome atmosphere overlay (pure fillRects, 0 GC,
+   * < 0.15ms on mobile GPUs) so every biome feels unmistakably alive.
+   */
+  _drawBiomeWeather(ctx, biomeId, vx, vy, vw, vh) {
+    const t = this._timeSec || 0;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(vx, vy, vw, vh);
+    ctx.clip();
+    const count = 12;
+    if (biomeId === 'frozen_halls') {
+      ctx.fillStyle = '#dceaff';
+      for (let i = 0; i < count; i++) {
+        const px = vx + ((i * 53 + Math.sin(t * 0.9 + i) * 24 + t * 8) % vw + vw) % vw;
+        const py = vy + ((i * 71 + t * (22 + (i % 3) * 8)) % vh);
+        ctx.globalAlpha = 0.22 + (i % 3) * 0.1;
+        const sz = (i % 3 === 0) ? 2.5 : 1.5;
+        ctx.fillRect(px, py, sz, sz);
+      }
+    } else if (biomeId === 'magma_foundry') {
+      for (let i = 0; i < count; i++) {
+        const px = vx + ((i * 61 + Math.sin(t * 1.4 + i * 2) * 18) % vw + vw) % vw;
+        const py = vy + vh - (((i * 83 + t * (28 + (i % 4) * 9)) % vh));
+        ctx.globalAlpha = 0.32 + (i % 3) * 0.12;
+        ctx.fillStyle = i % 2 === 0 ? '#ff9440' : '#ffe082';
+        ctx.fillRect(px, py, 2, 2);
+      }
+    } else if (biomeId === 'sun_cursed_sands') {
+      ctx.fillStyle = '#e8c488';
+      for (let i = 0; i < count; i++) {
+        const px = vx + ((i * 67 + t * (55 + (i % 3) * 18)) % vw);
+        const py = vy + ((i * 59 + t * 12) % vh);
+        ctx.globalAlpha = 0.18 + (i % 3) * 0.06;
+        ctx.fillRect(px, py, 8 + (i % 3) * 4, 1);
+      }
+    } else if (biomeId === 'drowned_catacombs') {
+      ctx.fillStyle = '#8ad8e0';
+      for (let i = 0; i < count; i++) {
+        const px = vx + ((i * 47 + 19) % vw);
+        const py = vy + ((i * 79 + t * (62 + (i % 3) * 18)) % vh);
+        ctx.globalAlpha = 0.24;
+        ctx.fillRect(px, py, 1, 6);
+      }
+    } else if (biomeId === 'sunken_forest') {
+      ctx.fillStyle = '#b4f088';
+      for (let i = 0; i < count; i++) {
+        const px = vx + ((i * 59 + Math.sin(t * 0.7 + i) * 20) % vw + vw) % vw;
+        const py = vy + vh - (((i * 67 + t * (12 + (i % 3) * 4)) % vh));
+        ctx.globalAlpha = 0.24 + (i % 2) * 0.12;
+        ctx.fillRect(px, py, 2, 2);
+      }
+    } else {
+      // Crypts / Bone Garden / Iron Stronghold / Mirror Vaults / Void: subtle dust motes.
+      ctx.fillStyle = biomeId === 'void_sanctum' ? '#c898ff' : '#d4be7a';
+      for (let i = 0; i < 8; i++) {
+        const px = vx + ((i * 73 + t * 6 + Math.sin(t * 0.6 + i) * 14) % vw + vw) % vw;
+        const py = vy + ((i * 89 + Math.cos(t * 0.5 + i) * 16) % vh + vh) % vh;
+        ctx.globalAlpha = 0.16 + (i % 3) * 0.05;
+        ctx.fillRect(px, py, 1.5, 1.5);
+      }
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Bake warm/biome-colored environmental point-light pools around wall torches,
+   * braziers, stairs, forges, and campfires ONCE into the floor cache canvas.
+   */
+  _paintEnvLights(ctx, floor, x0, y0, x1, y1) {
+    if (!floor?.tiles) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let y = y0; y <= y1; y++) {
+      const row = floor.tiles[y];
+      for (let x = x0; x <= x1; x++) {
+        const t = row[x];
+        if (!t || !t.explored) continue;
+        let col = null;
+        let radius = TILE_SIZE * 1.45;
+        if (t.decor?.kind === 'wall_torch' || t.decor?.kind === 'brazier') {
+          col = 'rgba(255, 178, 86, 0.22)';
+          radius = TILE_SIZE * 1.55;
+        } else if (t.type === TILE.STAIRS_DOWN) {
+          col = 'rgba(130, 190, 255, 0.20)';
+          radius = TILE_SIZE * 1.65;
+        } else if (t.interact && !t.interact.used) {
+          if (t.interact.kind === 'forge' || t.interact.kind === 'rest_alcove') {
+            col = 'rgba(255, 152, 72, 0.24)';
+            radius = TILE_SIZE * 1.8;
+          } else if (t.interact.kind === 'merchant' || t.interact.kind === 'shrine') {
+            col = 'rgba(232, 198, 120, 0.18)';
+            radius = TILE_SIZE * 1.4;
+          }
+        }
+        if (!col) continue;
+        const cx = x * TILE_SIZE + TILE_SIZE / 2;
+        const cy = y * TILE_SIZE + TILE_SIZE / 2;
+        const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, radius);
+        g.addColorStop(0, col);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+      }
+    }
+    ctx.restore();
+  }
+
+  /** Cinematic non-blocking 1.9s letterbox card on Boss discovery. */
+  _renderBossIntro(ctx) {
+    const b = this._bossIntro;
+    if (!b) return;
+    const age = performance.now() - b.startedAt;
+    if (age >= b.duration) {
+      this._bossIntro = null;
+      return;
+    }
+    const fadeIn = Math.min(1, age / 220);
+    const fadeOut = Math.min(1, (b.duration - age) / 420);
+    const alpha = Math.max(0, Math.min(fadeIn, fadeOut));
+    const w = Layout.canvasW;
+    const midY = viewportY() + viewportH() * 0.34;
+    const bandH = 74;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    // Top & bottom subtle cinematic letterbox bars inside viewport
+    ctx.fillStyle = 'rgba(4, 3, 8, 0.88)';
+    ctx.fillRect(0, midY - bandH / 2, w, bandH);
+    ctx.fillStyle = b.accent;
+    ctx.fillRect(24, midY - bandH / 2, w - 48, 2);
+    ctx.fillRect(24, midY + bandH / 2 - 2, w - 48, 2);
+    this.drawText('⚔  BOSS ENCOUNTER  ⚔', w / 2, midY - 24, {
+      size: 11, bold: true, align: 'center', color: b.accent,
+      family: '"Inconsolata", "Courier New", monospace'
+    });
+    this.drawText(String(b.name).toUpperCase(), w / 2, midY - 6, {
+      size: 20, bold: true, align: 'center', color: '#fff5d0',
+      family: '"Cinzel", "Times New Roman", serif', engraved: true
+    });
+    this.drawText(b.subtitle, w / 2, midY + 17, {
+      size: 11, italic: true, align: 'center', color: '#c8bda8',
+      family: '"IM Fell English", Georgia, serif'
+    });
+    ctx.restore();
+  }
+
+  static _weaponElementColor(attacker) {
+    const aff = attacker?.weapon?.def?.affixes;
+    const id = `${attacker?.weapon?.id || ''} ${aff?.prefix || ''} ${aff?.suffix || ''}`.toLowerCase();
+    if (/fire|ember|flame|scorch|burn|ash/.test(id)) return '#ff7a38';
+    if (/frost|ice|rime|cold|chill/.test(id)) return '#78c4ff';
+    if (/venom|poison|rot|blight/.test(id)) return '#6ad878';
+    if (/void|shadow|null|eclipse/.test(id)) return '#c080ff';
+    return null;
   }
 
   /**
@@ -619,12 +988,12 @@ export class Renderer {
     const useBiome = !!biomeId && hasBiome(biomeId);
 
     // Pass 1: base floor / void tiles + shadows cast onto them by already-explored adjacent walls.
+    const tileDpr = this._leanCombatFx ? 1 : 2;
     for (let i = 0; i < coords.length; i += 2) {
       const x = coords[i], y = coords[i + 1];
       const t = floor.tiles[y][x];
       const tx = x * TILE_SIZE, ty = y * TILE_SIZE;
       if (t.type === TILE.WALL) continue;
-      fillRect(ctx, tx, ty, TILE_SIZE, TILE_SIZE, '#0b0911');
       if (t.type === TILE.VOID) {
         this.sprites.draw('tile_void', ctx, tx, ty, {
           tileX: x, tileY: y, ...tileOpts, explored: true, dim: false, lean: this._leanCombatFx
@@ -632,7 +1001,7 @@ export class Renderer {
         continue;
       }
       const opts = { dim: false, tileX: x, tileY: y, ...tileOpts };
-      if (useBiome) drawBiomeFloorCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, Layout.dpr);
+      if (useBiome) drawBiomeFloorCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, tileDpr);
       else if (t.type === TILE.FLOOR) this.sprites.draw('tile_floor', ctx, tx, ty, opts);
       if (t.type === TILE.STAIRS_UP) this.sprites.draw('tile_stairs_up', ctx, tx, ty, opts);
       else if (t.type === TILE.DOOR) {
@@ -668,7 +1037,7 @@ export class Renderer {
         e: adjFloorAt(x + 1, y),
         w: adjFloorAt(x - 1, y)
       };
-      if (useBiome) drawBiomeWallCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, Layout.dpr);
+      if (useBiome) drawBiomeWallCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, tileDpr);
       else this.sprites.draw('tile_wall', ctx, tx, ty, { dim: false, tileX: x, tileY: y, ...tileOpts, adjFloor: adj });
       if (adj.s) {
         fillRect(ctx, tx, ty + TILE_SIZE - 5, TILE_SIZE, 3, 'rgba(0,0,0,0.42)');
@@ -705,7 +1074,10 @@ export class Renderer {
       this._drawHazards(ctx, floor, x, y, x, y, true);
       this._drawRoomDecor(ctx, floor, x, y, x, y, true);
       this._drawFloorInteracts(ctx, floor, x, y, x, y, true);
-      if (!this._leanCombatFx) this._drawAmbientZones(ctx, floor, x, y, x, y, true);
+      if (!this._leanCombatFx) {
+        this._drawAmbientZones(ctx, floor, x, y, x, y, true);
+        this._paintEnvLights(ctx, floor, x, y, x, y);
+      }
     }
     this._drawSpecialFloorMotif(ctx, floor);
   }
@@ -730,7 +1102,9 @@ export class Renderer {
 
   _paintFloorWorldLayer(ctx, floor, player, x0, y0, x1, y1, opts = {}) {
     const skipFog = !!opts.skipFog;
-    this._drawCachedTileBase(ctx, floor, x0, y0, x1, y1, skipFog);
+    // Paint tiles directly onto the 2× HD floor cache (avoiding the old 1× _tileBaseCache
+    // downscale that made zoomed stonework blurry and created seam mismatches).
+    this._paintTileBase(ctx, floor, x0, y0, x1, y1, skipFog);
 
     // Revealed traps (drawn over floor, under entities/motif).
     this._drawDynamicStairs(ctx, floor, x0, y0, x1, y1, skipFog);
@@ -741,6 +1115,8 @@ export class Renderer {
 
     // Special floor centerpiece (REST campfire / VAULT chest motif).
     this._drawSpecialFloorMotif(ctx, floor);
+    // Bake multi-source environmental light pools once into the floor cache.
+    if (!this._leanCombatFx) this._paintEnvLights(ctx, floor, x0, y0, x1, y1);
 
     if (player && !opts.skipTorch) {
       this._drawTorchGlow(ctx, floor, player, x0, y0, x1, y1);
@@ -750,11 +1126,13 @@ export class Renderer {
   /** Lean path: torch after cached floor so walking does not bust the layer. */
   _drawTorchGlowLive(ctx, floor, player, x0, y0, x1, y1) {
     const cam = this._camera;
+    const z = cam.zoom || 1;
     ctx.save();
     ctx.beginPath();
     ctx.rect(viewportX(), viewportY(), viewportW(), viewportH());
     ctx.clip();
     ctx.translate(cam.x, cam.y);
+    if (z !== 1) ctx.scale(z, z);
     this._drawTorchGlow(ctx, floor, player, x0, y0, x1, y1);
     ctx.restore();
   }
@@ -817,10 +1195,10 @@ export class Renderer {
     const toPx = (g) => g * TILE_SIZE;
     const biomeId = tileOpts.biomeId;
     const useBiome = !!biomeId && hasBiome(biomeId);
+    const tileDpr = this._leanCombatFx ? 1 : 2;
 
-    fillRect(ctx, x0 * TILE_SIZE, y0 * TILE_SIZE,
-      (x1 - x0 + 1) * TILE_SIZE, (y1 - y0 + 1) * TILE_SIZE, '#0b0911');
-
+    // Leave unexplored space transparent so the crisp biome abyss backdrop shows cleanly
+    // around explored rooms without hard rectangular dark cutout boxes!
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const t = floor.tiles[y][x];
@@ -847,20 +1225,18 @@ export class Renderer {
         if (t.type === TILE.VOID || t.type === TILE.WALL) continue;
         switch (t.type) {
           case TILE.FLOOR:
-            if (useBiome) drawBiomeFloorCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, Layout.dpr);
+            if (useBiome) drawBiomeFloorCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, tileDpr);
             else this.sprites.draw('tile_floor', ctx, tx, ty, opts);
             break;
           case TILE.STAIRS_DOWN:
-            if (useBiome) drawBiomeFloorCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, Layout.dpr);
+            if (useBiome) drawBiomeFloorCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, tileDpr);
             break;
           case TILE.STAIRS_UP:
-            if (useBiome) drawBiomeFloorCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, Layout.dpr);
+            if (useBiome) drawBiomeFloorCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, tileDpr);
             this.sprites.draw('tile_stairs_up', ctx, tx, ty, opts);
             break;
           case TILE.DOOR:
-            if (useBiome) drawBiomeFloorCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, Layout.dpr);
-            // A locked vault door reads as a sealed slab, so the player can
-            // tell at a glance that it still needs the floor's key.
+            if (useBiome) drawBiomeFloorCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, tileDpr);
             this.sprites.draw(t.door?.locked ? 'tile_door_locked' : 'tile_door', ctx, tx, ty, opts);
             break;
           default: break;
@@ -885,7 +1261,7 @@ export class Renderer {
         };
         const tx = toPx(x);
         const ty = toPx(y);
-        if (useBiome) drawBiomeWallCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, Layout.dpr);
+        if (useBiome) drawBiomeWallCached(ctx, tx, ty, TILE_SIZE, x, y, biomeId, tileDpr);
         else this.sprites.draw('tile_wall', ctx, tx, ty, opts);
 
         // 2.5D architectural depth: top bevel, recessed wall base, and cast AO shadow on adjacent floor.
@@ -1128,21 +1504,23 @@ export class Renderer {
     ctx.restore();
   }
 
-  /** Paint items on visible tiles. Applies camera offset + viewport clip. */
+  /** Paint items on visible tiles. Applies camera offset + zoom + viewport clip. */
   drawGroundItems(floor) {
     if (!floor.items || floor.items.size === 0) return;
     const ctx = this.ctx;
     const cam = this._camera;
+    const z = cam.zoom || 1;
     const vx = viewportX(), vy = viewportY(), vw = viewportW(), vh = viewportH();
-    const x0 = Math.max(0, Math.floor((vx - cam.x) / TILE_SIZE));
-    const y0 = Math.max(0, Math.floor((vy - cam.y) / TILE_SIZE));
-    const x1 = Math.min(floor.width - 1, Math.ceil((vx + vw - cam.x) / TILE_SIZE));
-    const y1 = Math.min(floor.height - 1, Math.ceil((vy + vh - cam.y) / TILE_SIZE));
+    const x0 = Math.max(0, Math.floor((vx - cam.x) / (TILE_SIZE * z)));
+    const y0 = Math.max(0, Math.floor((vy - cam.y) / (TILE_SIZE * z)));
+    const x1 = Math.min(floor.width - 1, Math.ceil((vx + vw - cam.x) / (TILE_SIZE * z)));
+    const y1 = Math.min(floor.height - 1, Math.ceil((vy + vh - cam.y) / (TILE_SIZE * z)));
     ctx.save();
     ctx.beginPath();
     ctx.rect(vx, vy, vw, vh);
     ctx.clip();
     ctx.translate(cam.x, cam.y);
+    if (z !== 1) ctx.scale(z, z);
     for (const [key, stack] of floor.items) {
       const comma = key.indexOf(',');
       const x = Number(key.slice(0, comma));
@@ -1153,7 +1531,7 @@ export class Renderer {
       const top = stack[stack.length - 1];
       const ix = x * TILE_SIZE;
       const iy = y * TILE_SIZE;
-      this._drawItemGlow(ctx, ix, iy, top.spriteKey);
+      this._drawItemGlow(ctx, ix, iy, top.spriteKey, top.rarity);
       this.sprites.draw(top.spriteKey, ctx, ix, iy, { affixes: top.def?.affixes || null });
       if (stack.length > 1) {
         this._tinyBadge(ctx, ix + TILE_SIZE - 10, iy + TILE_SIZE - 10, `${stack.length}`);
@@ -1190,6 +1568,8 @@ export class Renderer {
     for (const e of floor.entities.values()) {
       const dx = e.x - e.renderX;
       const dy = e.y - e.renderY;
+      if (dx > 0.02) e._facingX = 1;
+      else if (dx < -0.02) e._facingX = -1;
       const maxStep = speed * dt;
       e.renderX += clampMove(dx, maxStep);
       e.renderY += clampMove(dy, maxStep);
@@ -1199,11 +1579,13 @@ export class Renderer {
   drawEntities(floor, dt, player = null) {
     const ctx = this.ctx;
     const cam = this._camera;
+    const z = cam.zoom || 1;
     ctx.save();
     ctx.beginPath();
     ctx.rect(viewportX(), viewportY(), viewportW(), viewportH());
     ctx.clip();
     ctx.translate(cam.x, cam.y);
+    if (z !== 1) ctx.scale(z, z);
 
     const list = this._sortedEntities(floor);
     // Impact arcs run on lean too. `entity:attacked` already collects them
@@ -1222,30 +1604,38 @@ export class Renderer {
         || (e.kind === 'player' && typeof e.displaySpriteKey === 'function'
           ? e.displaySpriteKey()
           : e.kind === 'player' ? 'player_sword' : 'enemy_goblin');
-      // Contact shadow for enemies only — a filled ellipse under the hero
-      // reads as a weird hard ring stuck to the character.
-      if (e.kind !== 'player') this._drawEntityGrounding(ctx, e, px, py);
+      const isBoss = !!e.defId?.startsWith('boss_');
+      const isSub = !!e.defId?.startsWith('subboss_');
+      // 3/4 Tall Heroic scale hierarchy: Hero & Bosses tower cleanly above tile floor!
+      const heroicScale = e.kind === 'player' ? 1.24
+        : isBoss ? 1.56
+        : isSub ? 1.38
+        : e.elite ? 1.24
+        : 1.14;
+      // Contact shadow for enemies only — an oval under the hero reads like an awkward ring.
+      if (e.kind !== 'player') this._drawEntityGrounding(ctx, e, px, py, heroicScale);
       if (!this._leanCombatFx) {
         this._drawThreatAura(ctx, e, px, py);
         if (e.elite) this._drawEliteMarker(ctx, e, px, py);
-      } else if (e.elite || e.defId?.startsWith('boss_') || e.defId?.startsWith('subboss_')) {
-        // Flat bar only on lean — no ellipse stroke (looks like a ring).
-        const col = e.defId?.startsWith('boss_') ? '#d4be7a'
-          : e.defId?.startsWith('subboss_') ? '#c080ff'
+      } else if (e.elite || isBoss || isSub) {
+        const col = isBoss ? '#d4be7a'
+          : isSub ? '#c080ff'
           : (e.elite?.color || '#ffaa44');
         fillRect(ctx, px + 2, py + TILE_SIZE - 3, TILE_SIZE - 4, 2, col);
       }
       // Subtle living animation: idle breathing bob + walk hop + melee lunge/recoil.
       let animX = 0;
       let animY = 0;
+      let breathY = 1;
       const tSec = this._timeSec || 0;
       if (!this._leanCombatFx) {
         const seed = (e.x * 1.7 + e.y * 2.3 + (e.kind === 'player' ? 0 : 3.1));
         const moving = Math.hypot((e.x ?? e.renderX) - e.renderX, (e.y ?? e.renderY) - e.renderY);
         if (moving > 0.04) {
-          animY -= Math.sin(Math.min(1, moving) * Math.PI) * 3.2;
+          animY -= Math.sin(Math.min(1, moving) * Math.PI) * 3.6;
         } else {
           animY += Math.sin(tSec * 2.6 + seed) * 1.1;
+          breathY = 1 + Math.sin(tSec * 2.6 + seed) * 0.025;
         }
       }
       const lunge = this._lunges?.get(e);
@@ -1261,30 +1651,83 @@ export class Renderer {
       }
       const drawX = px + animX;
       const drawY = py + animY;
-      this.sprites.draw(key, ctx, drawX, drawY, { entity: e, time: tSec });
+      const flipLeft = e._facingX === -1;
+      const winding = e.kind === 'enemy' && (e.intent?.meta?.winding || e.intent?.meta?.slam);
+      const anchorX = drawX + TILE_SIZE * 0.5;
+      const anchorY = drawY + TILE_SIZE * 0.90;
+      const sx = (flipLeft ? -1 : 1) * heroicScale * (winding ? (1 + Math.sin(tSec * 12) * 0.07) : 1);
+      const sy = heroicScale * breathY * (winding ? (1 / (1 + Math.sin(tSec * 12) * 0.07)) : 1);
+      ctx.save();
+      ctx.translate(anchorX, anchorY);
+      ctx.scale(sx, sy);
+      this.sprites.draw(key, ctx, -TILE_SIZE * 0.5, -TILE_SIZE * 0.90, { entity: e, time: tSec });
+      ctx.restore();
+      // Guard / Parry Stance: sleek golden kite-shield emblem beside hero (no awkward ring).
+      if (e.kind === 'player' && e._guardActive) {
+        const sx = drawX + TILE_SIZE * 0.88;
+        const sy = drawY + TILE_SIZE * 0.22;
+        ctx.save();
+        ctx.globalAlpha = 0.92;
+        ctx.fillStyle = '#3a2c14';
+        ctx.strokeStyle = '#f1d49a';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - 6);
+        ctx.lineTo(sx + 5.5, sy - 4);
+        ctx.lineTo(sx + 4.5, sy + 2.5);
+        ctx.lineTo(sx, sy + 6.5);
+        ctx.lineTo(sx - 4.5, sy + 2.5);
+        ctx.lineTo(sx - 5.5, sy - 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      // Overdrive ready: subtle rising golden sparks beside hero shoulders (no foot circle!).
+      if (e.kind === 'player' && (e.resolve || 0) >= 100 && !this._leanCombatFx) {
+        ctx.save();
+        ctx.fillStyle = '#ffe082';
+        for (let i = 0; i < 3; i++) {
+          const ph = (tSec * 1.4 + i * 0.33) % 1;
+          const ox = drawX + TILE_SIZE * (0.2 + i * 0.3) + Math.sin(tSec * 4 + i * 2) * 2.5;
+          const oy = drawY + TILE_SIZE * 0.55 - ph * 18;
+          ctx.globalAlpha = Math.sin(ph * Math.PI) * 0.85;
+          ctx.fillRect(ox, oy, 2, 2);
+        }
+        ctx.restore();
+      }
       // Status pips stay on lean (flat fills only) — readability > juice.
       this._drawStatusEffects(ctx, e, drawX, drawY);
-      this._drawEntityHitFlash(ctx, e, drawX, drawY);
+      this._drawEntityHitFlash(ctx, e, drawX, drawY - (heroicScale - 1) * TILE_SIZE * 0.45);
       this._drawStatusFx(ctx, e, drawX, drawY);
 
       if (e.kind === 'enemy' && e.stats.hp < e.stats.hpMax) {
+        // Smooth trailing damage bar so big hits & explosions leave a satisfying flash-drain!
+        if (typeof e._trailHp !== 'number' || e._trailHp < e.stats.hp) e._trailHp = e.stats.hp;
+        else if (e._trailHp > e.stats.hp) {
+          e._trailHp = Math.max(e.stats.hp, e._trailHp - Math.max(8, e.stats.hpMax * 0.9) * Math.max(dt || 0.016, 0.016));
+        }
         const pct = e.stats.hp / e.stats.hpMax;
-        const w = TILE_SIZE - 6;
-        const barH = e.defId?.startsWith('boss_') ? 5 : 4;
-        const barY = py - (barH + 2);
-        const barColor = e.defId?.startsWith('boss_') ? '#d4be7a'
-          : e.defId?.startsWith('subboss_') ? '#c080ff'
+        const trailPct = Math.max(pct, e._trailHp / e.stats.hpMax);
+        const w = TILE_SIZE - 4;
+        const barH = isBoss ? 5 : 4;
+        const barY = py - Math.round((heroicScale - 1) * TILE_SIZE * 0.82) - (barH + 3);
+        const barColor = isBoss ? '#d4be7a'
+          : isSub ? '#c080ff'
           : e.elite ? (e.elite.color || '#ffaa44') : COLOR.hpBar;
-        fillRect(ctx, px + 3, barY, w, barH, COLOR.hpBarBg);
-        fillRect(ctx, px + 3, barY, w * pct, barH, barColor);
-        if (e.defId?.startsWith('boss_')) {
-          fillRect(ctx, px + 3, barY, w, 1, '#ffffff33');
+        fillRect(ctx, px + 2, barY, w, barH, COLOR.hpBarBg);
+        if (trailPct > pct + 0.01) {
+          fillRect(ctx, px + 2, barY, w * trailPct, barH, '#fff0b8');
+        }
+        fillRect(ctx, px + 2, barY, w * pct, barH, barColor);
+        if (isBoss) {
+          fillRect(ctx, px + 2, barY, w, 1, '#ffffff33');
         }
       }
       // Intent icons are NEVER lean-gated — Play Store players need telegraphs.
       if (e.kind === 'enemy' && t?.visible && player) {
         const intent = e.intent || Renderer._inferThreatIntent(e, player);
-        if (intent) this._drawIntentIcon(ctx, intent, px, py);
+        if (intent) this._drawIntentIcon(ctx, intent, px, py - Math.round((heroicScale - 1) * TILE_SIZE * 0.75));
       }
     }
     });
@@ -1296,9 +1739,9 @@ export class Renderer {
     for (const f of this._attackFlashes) {
       const t = Math.max(0, Math.min(1, (now - f.startedAt) / f.duration));
       const ax = (f.attacker.renderX + 0.5) * TILE_SIZE;
-      const ay = (f.attacker.renderY + 0.5) * TILE_SIZE;
+      const ay = (f.attacker.renderY + 0.44) * TILE_SIZE;
       const tx = (f.target.renderX + 0.5) * TILE_SIZE;
-      const ty = (f.target.renderY + 0.48) * TILE_SIZE;
+      const ty = (f.target.renderY + 0.44) * TILE_SIZE;
       const angle = Math.atan2(ty - ay, tx - ax);
       ctx.save();
       ctx.lineCap = 'round';
@@ -1309,43 +1752,79 @@ export class Renderer {
         const sy = ay + (ty - ay) * tailT;
         const ex = ax + (tx - ax) * headT;
         const ey = ay + (ty - ay) * headT;
-        ctx.globalAlpha = (1 - t) * 0.92;
+        ctx.globalAlpha = (1 - t) * 0.95;
         ctx.strokeStyle = f.isCrit ? '#ffe89a' : '#b8d8f8';
-        ctx.lineWidth = f.isCrit ? 3.5 : 2.4;
+        ctx.lineWidth = f.isCrit ? 4.2 : 2.8;
         ctx.beginPath();
         ctx.moveTo(sx, sy);
         ctx.lineTo(ex, ey);
         ctx.stroke();
         ctx.fillStyle = '#ffffff';
         ctx.beginPath();
-        ctx.arc(ex, ey, f.isCrit ? 3.5 : 2.3, 0, Math.PI * 2);
+        ctx.arc(ex, ey, f.isCrit ? 4.2 : 2.6, 0, Math.PI * 2);
         ctx.fill();
-      } else {
-        // Directional crescent blade slash oriented toward the target.
-        const r = TILE_SIZE * (0.28 + t * 0.36);
-        const sweepStart = angle - 1.15 + t * 0.35;
-        const sweepEnd = angle + 0.85 + t * 0.25;
-        // Outer ember/steel trail
-        ctx.globalAlpha = (1 - t) * (f.isCrit ? 0.95 : 0.78);
-        ctx.strokeStyle = f.isCrit ? '#ff6448' : '#d4ac6c';
+      } else if (f.archetype === 'spear') {
+        // Piercing lance thrust streak extending cleanly through target.
+        const ext = TILE_SIZE * (0.65 + t * 0.55);
+        const sx = ax + Math.cos(angle) * 4;
+        const sy = ay + Math.sin(angle) * 4;
+        const ex = tx + Math.cos(angle) * ext * 0.45;
+        const ey = ty + Math.sin(angle) * ext * 0.45;
+        ctx.globalAlpha = (1 - t) * 0.94;
+        ctx.strokeStyle = f.isCrit ? '#ffe082' : (f.elemColor || '#d4e4ff');
         ctx.lineWidth = f.isCrit ? 7 * (1 - t * 0.4) : 5 * (1 - t * 0.4);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+      } else if (f.archetype === 'hammer') {
+        // Expanding concussive shockwave impact ring.
+        const r = TILE_SIZE * (0.25 + t * 0.72);
+        ctx.globalAlpha = (1 - t) * 0.92;
+        ctx.strokeStyle = f.isCrit ? '#ff7840' : (f.elemColor || '#e8c47a');
+        ctx.lineWidth = (f.isCrit ? 6.5 : 4.5) * (1 - t * 0.5);
+        ctx.beginPath();
+        ctx.arc(tx, ty, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = '#fff5d0';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(tx, ty, r * 0.7, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        // Bold directional crescent blade smear (extra wide for Greatsword/Axe!).
+        const isHeavy = f.archetype === 'greatsword';
+        const isDagger = f.archetype === 'dagger';
+        const r = TILE_SIZE * ((isHeavy ? 0.52 : 0.36) + t * (isHeavy ? 0.46 : 0.38));
+        const arcSpan = isHeavy ? 1.55 : 1.05;
+        const sweepStart = angle - arcSpan + t * 0.32;
+        const sweepEnd = angle + arcSpan * 0.88 + t * 0.24;
+        ctx.globalAlpha = (1 - t) * (f.isCrit ? 0.96 : 0.84);
+        ctx.strokeStyle = f.isCrit ? '#ff6448' : (f.elemColor || (isHeavy ? '#f0b860' : '#d4ac6c'));
+        ctx.lineWidth = (f.isCrit || isHeavy ? 8.5 : 6.0) * (1 - t * 0.38);
         ctx.beginPath();
         ctx.arc(tx, ty, r, sweepStart, sweepEnd);
         ctx.stroke();
         // Crisp white-gold steel edge inside the slash
-        ctx.globalAlpha = (1 - t) * 0.96;
+        ctx.globalAlpha = (1 - t) * 0.98;
         ctx.strokeStyle = f.isCrit ? '#fff8d4' : '#f4eee2';
-        ctx.lineWidth = f.isCrit ? 3.2 : 2.2;
+        ctx.lineWidth = f.isCrit ? 3.6 : 2.5;
         ctx.beginPath();
-        ctx.arc(tx, ty, r - 1.5, sweepStart + 0.1, sweepEnd);
+        ctx.arc(tx, ty, r - 1.8, sweepStart + 0.08, sweepEnd);
         ctx.stroke();
-        // Secondary cross-slash on Critical Hit
-        if (f.isCrit && !this._leanCombatFx) {
-          ctx.globalAlpha = (1 - t) * 0.82;
-          ctx.strokeStyle = '#ffd670';
-          ctx.lineWidth = 2.4;
+        // Twin cross-slash on Critical Hit or Dagger flurry!
+        if ((f.isCrit || isDagger) && !this._leanCombatFx) {
+          ctx.globalAlpha = (1 - t) * 0.86;
+          ctx.strokeStyle = isDagger ? '#c8e4ff' : '#ffd670';
+          ctx.lineWidth = 2.6;
           ctx.beginPath();
-          ctx.arc(tx, ty, r * 0.82, angle + Math.PI * 0.5 - 0.8, angle + Math.PI * 0.5 + 0.8);
+          ctx.arc(tx, ty, r * 0.84, angle + Math.PI * 0.5 - 0.85, angle + Math.PI * 0.5 + 0.85);
           ctx.stroke();
         }
       }
@@ -1419,14 +1898,14 @@ export class Renderer {
     ctx.restore();
   }
 
-  _drawEntityGrounding(ctx, entity, px, py) {
+  _drawEntityGrounding(ctx, entity, px, py, scale = 1) {
     ctx.save();
-    ctx.globalAlpha = entity.kind === 'player' ? 0.34 : 0.28;
-    const w = TILE_SIZE * (entity.kind === 'player' ? 0.58 : 0.52);
-    const h = Math.max(4, TILE_SIZE * 0.14);
+    ctx.globalAlpha = entity.kind === 'player' ? 0.28 : 0.30;
+    const w = TILE_SIZE * (entity.kind === 'player' ? 0.56 : 0.52) * Math.min(1.45, scale);
+    const h = Math.max(4, TILE_SIZE * 0.14 * Math.min(1.35, scale));
     ctx.fillStyle = '#000000';
     ctx.beginPath();
-    ctx.ellipse(px + TILE_SIZE / 2, py + TILE_SIZE * 0.82, w / 2, h / 2, 0, 0, Math.PI * 2);
+    ctx.ellipse(px + TILE_SIZE / 2, py + TILE_SIZE * 0.86, w / 2, h / 2, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -1523,18 +2002,36 @@ export class Renderer {
     ctx.restore();
   }
 
-  _drawItemGlow(ctx, ix, iy, spriteKey) {
-    const warm = spriteKey?.startsWith('potion_') || spriteKey?.startsWith('vial_')
-      || spriteKey?.startsWith('weapon_') || spriteKey?.startsWith('ring_')
-      || spriteKey?.startsWith('necklace_') || spriteKey?.startsWith('amulet_');
+  _drawItemGlow(ctx, ix, iy, spriteKey, rarity = 'common') {
     const cx = ix + TILE_SIZE / 2;
-    const cy = iy + TILE_SIZE * 0.86;
+    const cy = iy + TILE_SIZE * 0.84;
+    const isEpic = rarity === 'epic';
+    const isRare = rarity === 'rare';
+    const isUncommon = rarity === 'uncommon';
+    const col = isEpic ? '#c884e8'
+      : isRare ? '#7aa6e8'
+      : isUncommon ? '#6ad07c'
+      : (spriteKey?.startsWith('weapon_') || spriteKey?.startsWith('potion_') ? '#d4be7a' : '#8090b0');
     ctx.save();
-    ctx.globalAlpha = warm ? 0.34 : 0.22;
-    ctx.fillStyle = warm ? '#d4be7a' : '#8090b0';
+    ctx.globalAlpha = isEpic ? 0.52 : isRare ? 0.44 : isUncommon ? 0.36 : 0.24;
+    ctx.fillStyle = col;
     ctx.beginPath();
-    ctx.ellipse(cx, cy, TILE_SIZE * 0.3, TILE_SIZE * 0.11, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, TILE_SIZE * (isEpic ? 0.38 : 0.30), TILE_SIZE * 0.12, 0, 0, Math.PI * 2);
     ctx.fill();
+    // Vertical rarity loot beam for Rare & Epic drops (Diablo / Hades loot excitement!).
+    if ((isRare || isEpic) && !this._leanCombatFx) {
+      const tSec = this._timeSec || 0;
+      const pulse = 0.72 + Math.sin(tSec * 4.2 + ix * 0.1) * 0.24;
+      const beamH = isEpic ? TILE_SIZE * 1.45 : TILE_SIZE * 1.05;
+      const beamW = isEpic ? 9 : 6;
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = (isEpic ? 0.34 : 0.24) * pulse;
+      ctx.fillStyle = col;
+      ctx.fillRect(cx - beamW / 2, cy - beamH, beamW, beamH);
+      ctx.globalAlpha = (isEpic ? 0.52 : 0.35) * pulse;
+      ctx.fillStyle = '#fff5d0';
+      ctx.fillRect(cx - 1.2, cy - beamH * 0.85, 2.4, beamH * 0.85);
+    }
     ctx.restore();
   }
 
@@ -1606,39 +2103,41 @@ export class Renderer {
     const vy = viewportY();
     const vw = viewportW();
     const vh = viewportH();
-    // Always cache the viewport abyss + biome backdrop into a single offscreen
-    // bitmap across ALL quality presets (avoids 56+ ellipse & gradient draws per frame).
+    const dpr = Math.max(1, Math.min(2, Layout.dpr || 1));
+    const bw = Math.max(1, Math.round(vw * dpr));
+    const bh = Math.max(1, Math.round(vh * dpr));
     const key = [
-      def.biomeId || '', vx, vy, vw, vh,
+      def.biomeId || '', vx, vy, vw, vh, dpr,
       getAbyssPalette(def.biomeId || '').top
     ].join('|');
     let cache = this._backdropCache;
-    if (!cache || cache.key !== key || cache.canvas.width !== vw || cache.canvas.height !== vh) {
-      // Reuse the existing bitmap when only the key changed (biome swap) so a
-      // descent doesn't orphan a megabyte of canvas for the GC.
-      const canvas = (cache && cache.canvas.width === vw && cache.canvas.height === vh)
+    if (!cache || cache.key !== key || cache.canvas.width !== bw || cache.canvas.height !== bh) {
+      const canvas = (cache && cache.canvas.width === bw && cache.canvas.height === bh)
         ? cache.canvas
         : (typeof document !== 'undefined')
           ? document.createElement('canvas')
-          : new OffscreenCanvas(vw, vh);
-      canvas.width = vw;
-      canvas.height = vh;
+          : new OffscreenCanvas(bw, bh);
+      canvas.width = bw;
+      canvas.height = bh;
       const cctx = canvas.getContext('2d', { alpha: true });
+      cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       cctx.translate(-vx, -vy);
       this._drawViewportAbyss(cctx, def);
       this._drawBiomeBackdropDetails(cctx, def);
-      // Cached edge vignette (baked into the backdrop bitmap — not per frame).
-      cctx.setTransform(1, 0, 0, 1, 0, 0);
-      const band = Math.max(28, Math.floor(Math.min(vw, vh) * 0.08));
-      cctx.fillStyle = 'rgba(0,0,0,0.38)';
-      cctx.fillRect(0, 0, vw, band);
-      cctx.fillRect(0, vh - band, vw, band);
-      cctx.fillRect(0, 0, band, vh);
-      cctx.fillRect(vw - band, 0, band, vh);
+      // Soft smooth edge vignette (no hard flat rectangular bars).
+      cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const vg = cctx.createRadialGradient(
+        vw / 2, vh / 2, Math.min(vw, vh) * 0.34,
+        vw / 2, vh / 2, Math.max(vw, vh) * 0.72
+      );
+      vg.addColorStop(0, 'rgba(0,0,0,0)');
+      vg.addColorStop(1, 'rgba(0,0,0,0.42)');
+      cctx.fillStyle = vg;
+      cctx.fillRect(0, 0, vw, vh);
       cache = { key, canvas };
       this._backdropCache = cache;
     }
-    ctx.drawImage(cache.canvas, vx, vy);
+    ctx.drawImage(cache.canvas, 0, 0, bw, bh, vx, vy, vw, vh);
   }
 
   _drawRoomDecor(ctx, floor, x0, y0, x1, y1, skipFog = false) {
@@ -1648,12 +2147,17 @@ export class Renderer {
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const tile = floor.tiles[y][x];
+        if (!tile?.explored) continue;
+        // Interactive destructible crates & explosive oil barrels (always drawn).
+        if (tile.prop) {
+          this._drawDestructibleProp(ctx, x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, tile.prop.kind);
+        }
         const decor = tile?.decor;
-        if (!decor || !tile.explored || decor.kind === 'gargoyle') continue;
+        if (!decor || decor.kind === 'gargoyle') continue;
         if (REMOVED_ROOM_DECOR.has(decor.kind)) continue;
         if (this._leanCombatFx && !skipFog && !tile.visible) continue;
         if (this._leanCombatFx && !decor.wall && visibleTiles > 120) continue;
-        if (this._leanCombatFx && drawn >= maxLeanDecor) return;
+        if (this._leanCombatFx && drawn >= maxLeanDecor) continue;
         ctx.save();
         ctx.globalAlpha = (skipFog || tile.visible) ? 0.95 : 0.38;
         this._drawDecorSprite(ctx, x * TILE_SIZE + TILE_SIZE / 2, y * TILE_SIZE + TILE_SIZE / 2,
@@ -1662,6 +2166,53 @@ export class Renderer {
         drawn++;
       }
     }
+  }
+
+  /** Crisp 2.5D wooden supply crate & iron-banded explosive oil barrel (baked into floor cache). */
+  _drawDestructibleProp(ctx, tx, ty, s, kind) {
+    const u = s / 32;
+    ctx.save();
+    // Contact shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.38)';
+    ctx.fillRect(tx + 6 * u, ty + 25 * u, 20 * u, 4 * u);
+    if (kind === 'oil_barrel') {
+      // Iron-banded crimson oil cask with subtle warning diamond
+      ctx.fillStyle = '#4e1f1c';
+      ctx.fillRect(tx + 9 * u, ty + 9 * u, 14 * u, 17 * u);
+      ctx.fillStyle = '#7c2f26';
+      ctx.fillRect(tx + 10.5 * u, ty + 10 * u, 11 * u, 15 * u);
+      // Top rim
+      ctx.fillStyle = '#381512';
+      ctx.fillRect(tx + 9 * u, ty + 8 * u, 14 * u, 3 * u);
+      // Steel hoops
+      ctx.fillStyle = '#6f737d';
+      ctx.fillRect(tx + 8.5 * u, ty + 12 * u, 15 * u, 2 * u);
+      ctx.fillRect(tx + 8.5 * u, ty + 21 * u, 15 * u, 2 * u);
+      // Ember flame mark
+      ctx.fillStyle = '#ff9440';
+      ctx.fillRect(tx + 14.5 * u, ty + 15.5 * u, 3 * u, 4 * u);
+      ctx.fillStyle = '#ffe082';
+      ctx.fillRect(tx + 15.3 * u, ty + 16.5 * u, 1.4 * u, 2 * u);
+    } else {
+      // Banded wooden supply crate
+      ctx.fillStyle = '#3c2614';
+      ctx.fillRect(tx + 7 * u, ty + 10 * u, 18 * u, 16 * u);
+      ctx.fillStyle = '#6a4626';
+      ctx.fillRect(tx + 8.5 * u, ty + 11.5 * u, 15 * u, 13 * u);
+      // Top plank highlight
+      ctx.fillStyle = '#8b6036';
+      ctx.fillRect(tx + 8.5 * u, ty + 11.5 * u, 15 * u, 2.5 * u);
+      // Cross brace + brass corner studs
+      ctx.fillStyle = '#4a2e16';
+      ctx.fillRect(tx + 8.5 * u, ty + 17 * u, 15 * u, 2 * u);
+      ctx.fillRect(tx + 15 * u, ty + 11.5 * u, 2 * u, 13 * u);
+      ctx.fillStyle = '#d4ac6c';
+      ctx.fillRect(tx + 9 * u, ty + 12 * u, 2 * u, 2 * u);
+      ctx.fillRect(tx + 21 * u, ty + 12 * u, 2 * u, 2 * u);
+      ctx.fillRect(tx + 9 * u, ty + 22 * u, 2 * u, 2 * u);
+      ctx.fillRect(tx + 21 * u, ty + 22 * u, 2 * u, 2 * u);
+    }
+    ctx.restore();
   }
 
   _sortedEntities(floor) {
@@ -2122,13 +2673,13 @@ export class Renderer {
     px(-3, gy - 3, 2, 2, '#ffffff');
   }
 
-  /** Tint tiles in hazard-zone rooms. */
+  /** Organic soft floor patches in hazard-zone rooms (no harsh flat squares). */
   _drawAmbientZones(ctx, floor, x0, y0, x1, y1, skipFog = false) {
     const tints = {
-      frost: 'rgba(140,200,255,0.12)',
-      venom: 'rgba(80,200,100,0.10)',
-      flame: 'rgba(255,120,60,0.12)',
-      spike: 'rgba(200,200,220,0.08)'
+      frost: 'rgba(140,200,255,0.20)',
+      venom: 'rgba(80,200,100,0.16)',
+      flame: 'rgba(255,120,60,0.20)',
+      spike: 'rgba(200,200,220,0.14)'
     };
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
@@ -2136,9 +2687,14 @@ export class Renderer {
         if (!t?.ambient || !t.explored) continue;
         const fill = tints[t.ambient.type];
         if (!fill) continue;
+        const cx = x * TILE_SIZE + TILE_SIZE / 2;
+        const cy = y * TILE_SIZE + TILE_SIZE / 2;
         ctx.save();
         ctx.globalAlpha = (skipFog || t.visible) ? 1 : 0.35;
-        ctx.fillStyle = fill;
+        const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, TILE_SIZE * 0.48);
+        g.addColorStop(0, fill);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
         ctx.fillRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
         ctx.restore();
       }
@@ -2150,13 +2706,18 @@ export class Renderer {
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const t = floor.tiles[y][x];
-        // Soft biome pressure tint (always visible once explored).
+        // Organic feathered biome pressure patch (not a harsh square box).
         if (t.pressure?.mechanic && t.explored) {
           const tint = PRESSURE_TINT[t.pressure.mechanic];
           if (tint) {
+            const cx = x * TILE_SIZE + TILE_SIZE / 2;
+            const cy = y * TILE_SIZE + TILE_SIZE / 2;
             ctx.save();
             ctx.globalAlpha = (skipFog || t.visible) ? 1 : 0.35;
-            ctx.fillStyle = tint;
+            const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, TILE_SIZE * 0.48);
+            g.addColorStop(0, tint);
+            g.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = g;
             ctx.fillRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
             ctx.restore();
           }

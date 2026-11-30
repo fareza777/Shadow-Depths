@@ -10,7 +10,7 @@
  */
 import { COLOR, FONT_DISPLAY, FONT_BODY, FONT_MONO, uiSize } from '../config/constants.js';
 import { Layout } from '../config/layoutMetrics.js';
-import { listRecipes, canCraft } from '../items/Crafting.js';
+import { listRecipes, canCraft, temperCost, WEAPON_CORES } from '../items/Crafting.js';
 import { IRON } from './ironHud.js';
 
 const BRASS = '#d4ac6c';
@@ -26,6 +26,8 @@ export class CraftingPanel {
     this._scroll = 0;
     this._rowRects = [];   // hit-test cache for CRAFT buttons
     this._targetRects = [];
+    this._temperRect = null;
+    this._coreRects = [];
     this._rerollTarget = 0;
     this.offerRecipeIds = null;
   }
@@ -87,10 +89,61 @@ export class CraftingPanel {
 
     const rerollTargets = eligibleRerollTargets(this.player);
     this._targetRects = [];
+    this._temperRect = null;
+    this._coreRects = [];
     let listY = modalY + 56;
+
+    // Weapon Temper (+1..+5) & Tactical Core Socket bar (always available with equipped weapon!)
+    const wpn = this.player?.weapon;
+    if (wpn) {
+      const ty = listY;
+      const th = 54;
+      r.drawRect(modalX + 8, ty, modalW - 16, th, '#15101e');
+      r.drawStrokedRect(modalX + 8, ty, modalW - 16, th, BRASS, 1);
+      const tc = temperCost(wpn);
+      const rank = wpn.temperLevel || 0;
+      const canTemp = rank < tc.maxRank
+        && (this.player.gold || 0) >= tc.gold
+        && (this.player.materialCount?.('scrap_iron') ?? 0) >= tc.scrap;
+      r.drawText(`${wpn.name} (${rank}/${tc.maxRank})`, modalX + 16, ty + 7, {
+        size: uiSize(10), bold: true, family: FONT_DISPLAY, color: BRASS_HI
+      });
+      // Temper button
+      const tbw = 104;
+      const tbx = modalX + modalW - tbw - 14;
+      const tby = ty + 5;
+      r.drawRect(tbx, tby, tbw, 20, canTemp ? '#2e3a2a' : '#1b1520');
+      r.drawStrokedRect(tbx, tby, tbw, 20, canTemp ? '#80c060' : IRON.ink, 1);
+      r.drawText(rank >= tc.maxRank ? 'MAX +5' : `TEMPER ${tc.gold}g`, tbx + tbw / 2, tby + 10, {
+        size: uiSize(8), bold: true, align: 'center', baseline: 'middle',
+        family: FONT_MONO, color: canTemp ? '#a8ff90' : IRON.boneDim
+      });
+      this._temperRect = { x: tbx, y: tby, w: tbw, h: 20, enabled: canTemp };
+
+      // 3 Core Socket chips (Ember / Frost / Whetstone — 20g)
+      const cores = Object.values(WEAPON_CORES);
+      const chipW = Math.floor((modalW - 36) / cores.length);
+      for (let i = 0; i < cores.length; i++) {
+        const c = cores[i];
+        const cx = modalX + 14 + i * (chipW + 4);
+        const cy = ty + 30;
+        const active = wpn.socketCore === c.id;
+        const afford = !active && (this.player.gold || 0) >= c.costGold;
+        r.drawRect(cx, cy, chipW, 18, active ? '#3a2c14' : afford ? '#1f1928' : '#120e18');
+        r.drawStrokedRect(cx, cy, chipW, 18, active ? BRASS_HI : afford ? BRASS_DARK : IRON.ink, 1);
+        r.drawText(active ? `★ ${c.id.toUpperCase()}` : `${c.id.toUpperCase()} ${c.costGold}g`,
+          cx + chipW / 2, cy + 9, {
+            size: uiSize(7.5), bold: true, align: 'center', baseline: 'middle',
+            family: FONT_MONO, color: active ? '#fff5d0' : afford ? BRASS : IRON.boneDim
+          });
+        this._coreRects.push({ id: c.id, x: cx, y: cy, w: chipW, h: 18, enabled: afford });
+      }
+      listY += th + 6;
+    }
+
     if (recipes.some((r) => r.operation === 'reroll')) {
       const target = rerollTargets[this._rerollTarget % Math.max(1, rerollTargets.length)];
-      const ty = modalY + 52;
+      const ty = listY;
       r.drawRect(modalX + 8, ty, modalW - 16, 30, '#120e18');
       r.drawStrokedRect(modalX + 8, ty, modalW - 16, 30, BRASS_DARK, 1);
       r.drawText('REROLL TARGET', modalX + 18, ty + 9, {
@@ -107,7 +160,7 @@ export class CraftingPanel {
         family: FONT_MONO, color: target ? BRASS_HI : IRON.boneDim
       });
       this._targetRects.push({ x: bx, y: ty + 4, w: 66, h: 22, enabled: rerollTargets.length > 1 });
-      listY = modalY + 88;
+      listY += 36;
     }
     const pouchLine = this._pouchLine();
     if (pouchLine) {
@@ -205,6 +258,16 @@ export class CraftingPanel {
       || (this._backRect && _inside(x, y, this._backRect))) {
       this.hide();
       return true;
+    }
+    if (this._temperRect?.enabled && _inside(x, y, this._temperRect)) {
+      this.bus?.emit('forge:temper', {});
+      return true;
+    }
+    for (const c of this._coreRects) {
+      if (c.enabled && _inside(x, y, c)) {
+        this.bus?.emit('forge:socketCore', { coreId: c.id });
+        return true;
+      }
     }
     const targets = eligibleRerollTargets(this.player);
     for (const rect of this._targetRects) {

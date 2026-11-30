@@ -72,7 +72,7 @@ export class ParticleSystem {
       this.spawnXPText(entity, amount);
       this.spawnSparks(entity.renderX, entity.renderY, '#80b0ff', 4, { spread: 0.5, life: 0.35 });
     });
-    this.bus.on('entity:attacked', ({ target, damage, isCrit, isMiss }) => {
+    this.bus.on('entity:attacked', ({ target, damage, isCrit, isMiss, isBackstab, isFlank }) => {
       if (!target || isMiss) {
         if (target) this.spawnMissText(target);
         return;
@@ -90,7 +90,157 @@ export class ParticleSystem {
           this.spawnRingBurst(target.renderX, target.renderY, '#ff4040', 0.35);
           if (!this._leanCombatFx) this.spawnRingBurst(target.renderX, target.renderY, '#ffffff', 0.22, 0.85);
         }
+        if (isBackstab || isFlank) {
+          this._pushText({
+            x: (target.renderX + 0.5) * TILE_SIZE,
+            y: target.renderY * TILE_SIZE - 14,
+            text: isBackstab ? 'BACKSTAB!' : 'FLANK!',
+            color: '#ffd670',
+            stroke: '#160c08',
+            scale: 0.85,
+            life: 0.72
+          });
+        }
       }
+    });
+    this.bus.on('combat:guard', ({ entity }) => {
+      if (!entity) return;
+      this.spawnRingBurst(entity.renderX, entity.renderY, '#f1d49a', 0.28, 0.75);
+      this._pushText({
+        x: (entity.renderX + 0.5) * TILE_SIZE,
+        y: entity.renderY * TILE_SIZE - 8,
+        text: 'GUARD',
+        color: '#f1d49a',
+        stroke: '#100c08',
+        scale: 0.82,
+        life: 0.62
+      });
+    });
+    this.bus.on('combat:parry', ({ defender }) => {
+      if (!defender) return;
+      this.spawnRingBurst(defender.renderX, defender.renderY, '#fff5d0', 0.36, 1.05);
+      this.spawnSparks(defender.renderX, defender.renderY, '#ffe082', this._leanCombatFx ? 5 : 12, {
+        spread: 1.2, life: 0.42, glow: !this._leanCombatFx
+      });
+      this._pushText({
+        x: (defender.renderX + 0.5) * TILE_SIZE,
+        y: defender.renderY * TILE_SIZE - 12,
+        text: 'PARRY!',
+        color: '#fff5d0',
+        stroke: '#241808',
+        scale: 1.15,
+        life: 0.82,
+        pop: true
+      });
+    });
+    this.bus.on('combat:wallSlam', ({ target }) => {
+      if (!target) return;
+      this.spawnRingBurst(target.renderX, target.renderY, '#d4be7a', 0.38, 1.0);
+      this.spawnSparks(target.renderX, target.renderY, '#b8a898', this._leanCombatFx ? 5 : 10, {
+        spread: 1.3, life: 0.45, glow: false
+      });
+      this._pushText({
+        x: (target.renderX + 0.5) * TILE_SIZE,
+        y: target.renderY * TILE_SIZE - 14,
+        text: 'WALL SLAM!',
+        color: '#ffb45c',
+        stroke: '#1a0a06',
+        scale: 1.05,
+        life: 0.82,
+        pop: true
+      });
+    });
+    this.bus.on('combat:cleave', ({ target }) => {
+      if (!target) return;
+      this.spawnRingBurst(target.renderX, target.renderY, '#ffd070', 0.32, 1.15);
+      this._pushText({
+        x: (target.renderX + 0.5) * TILE_SIZE,
+        y: target.renderY * TILE_SIZE - 14,
+        text: 'CLEAVE!',
+        color: '#ffd070',
+        stroke: '#1a0c06',
+        scale: 0.92,
+        life: 0.72
+      });
+    });
+    this.bus.on('crate:broken', ({ x, y, kind }) => {
+      const col = kind === 'oil_barrel' ? '#ff7a30' : '#b8864a';
+      this.spawnSparks(x, y, col, kind === 'oil_barrel' ? 16 : 8, {
+        spread: kind === 'oil_barrel' ? 1.8 : 1.0, life: 0.5, glow: kind === 'oil_barrel'
+      });
+      if (kind === 'oil_barrel') {
+        this.spawnRingBurst(x, y, '#ff6830', 0.45, 1.65);
+        this._pushText({
+          x: (x + 0.5) * TILE_SIZE,
+          y: y * TILE_SIZE - 8,
+          text: 'BLAST!',
+          color: '#ff9440',
+          stroke: '#1e0804',
+          scale: 1.2,
+          life: 0.8,
+          pop: true
+        });
+      }
+    });
+    this.bus.on('combat:overdrive', ({ entity, name }) => {
+      if (!entity) return;
+      this.spawnRingBurst(entity.renderX, entity.renderY, '#ffe082', 0.52, 2.1);
+      this.spawnRingBurst(entity.renderX, entity.renderY, '#ffffff', 0.32, 1.35);
+      this.spawnSparks(entity.renderX, entity.renderY, '#ffd670', this._leanCombatFx ? 8 : 20, {
+        spread: 1.9, life: 0.55, glow: !this._leanCombatFx
+      });
+      this._pushText({
+        x: (entity.renderX + 0.5) * TILE_SIZE,
+        y: entity.renderY * TILE_SIZE - 16,
+        text: (name || 'OVERDRIVE!').toUpperCase(),
+        color: '#fff5d0',
+        stroke: '#2a1604',
+        scale: 1.22,
+        life: 0.95,
+        pop: true
+      });
+    });
+    this.bus.on('combat:hazardSlam', ({ target, label }) => {
+      if (!target) return;
+      this.spawnRingBurst(target.renderX, target.renderY, '#ff8844', 0.42, 1.35);
+      this.spawnSparks(target.renderX, target.renderY, '#ffaa44', this._leanCombatFx ? 6 : 14, {
+        spread: 1.5, life: 0.48, glow: !this._leanCombatFx
+      });
+      this._pushText({
+        x: (target.renderX + 0.5) * TILE_SIZE,
+        y: target.renderY * TILE_SIZE - 16,
+        text: label || 'HAZARD SLAM!',
+        color: '#ffae52',
+        stroke: '#1e0804',
+        scale: 1.12,
+        life: 0.88,
+        pop: true
+      });
+    });
+    this.bus.on('combat:archetype', ({ target, label, color }) => {
+      if (!target || !label) return;
+      this._pushText({
+        x: (target.renderX + 0.5) * TILE_SIZE,
+        y: target.renderY * TILE_SIZE - 12,
+        text: label,
+        color: color || '#ffe082',
+        stroke: '#140c08',
+        scale: 0.88,
+        life: 0.72
+      });
+    });
+    this.bus.on('combat:streak', ({ entity, streak }) => {
+      if (!entity || streak < 2) return;
+      this._pushText({
+        x: (entity.renderX + 0.5) * TILE_SIZE,
+        y: entity.renderY * TILE_SIZE - 18,
+        text: `STREAK x${streak}`,
+        color: streak >= 4 ? '#ff9440' : '#ffe082',
+        stroke: '#1a0c04',
+        scale: Math.min(1.2, 0.88 + streak * 0.06),
+        life: 0.82,
+        pop: streak >= 3
+      });
     });
     this.bus.on('item:used', ({ by }) => {
       this.spawnSparks(by.renderX, by.renderY, '#d0c050', this._leanCombatFx ? 4 : 8, {
@@ -372,6 +522,7 @@ export class ParticleSystem {
     }
     ctx.save();
     ctx.translate(cameraOffset.x, cameraOffset.y);
+    if (cameraOffset.zoom && cameraOffset.zoom !== 1) ctx.scale(cameraOffset.zoom, cameraOffset.zoom);
     for (const p of this._particles) {
       const t = Math.max(0, p.life / p.maxLife);
       const alpha = p.kind === 'text' ? Math.min(1, t * 1.4) : t;
@@ -476,6 +627,7 @@ export class ParticleSystem {
   _renderLean(ctx, cameraOffset = { x: 0, y: 0 }) {
     ctx.save();
     ctx.translate(cameraOffset.x, cameraOffset.y);
+    if (cameraOffset.zoom && cameraOffset.zoom !== 1) ctx.scale(cameraOffset.zoom, cameraOffset.zoom);
     for (const p of this._particles) {
       const t = Math.max(0, p.life / p.maxLife);
       const alpha = p.kind === 'text' ? Math.min(1, t * 1.4) : t;

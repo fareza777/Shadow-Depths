@@ -12,17 +12,17 @@ import { RNG } from '../core/RNG.js';
 export const RELIC_CHOICES = 3;
 
 export const RELICS = {
-  whetstone_idol:   { name: 'Whetstone Idol',    detail: '+6% ATK' },
-  iron_vow:         { name: 'Iron Vow',          detail: '+4% DEF' },
-  hunters_eye:      { name: "Hunter's Eye",      detail: '+4% crit chance' },
-  ember_heart:      { name: 'Ember Heart',       detail: 'Each kill heals 1% max HP' },
-  blood_chalice:    { name: 'Blood Chalice',     detail: 'Heal 15% max HP whenever you descend' },
-  stone_skin:       { name: 'Stone Skin',        detail: 'Take 5% less damage from enemies' },
-  vitality_root:    { name: 'Vitality Root',     detail: '+10% max HP, healed now' },
-  pilgrims_lantern: { name: "Pilgrim's Lantern", detail: '+1 torch radius' },
-  gilded_skull:     { name: 'Gilded Skull',      detail: '+40% gold from kills' },
-  sage_tome:        { name: 'Sage Tome',         detail: '+15% XP' },
-  phoenix_feather:  { name: 'Phoenix Feather',   detail: 'One extra revive this run' }
+  whetstone_idol:   { name: 'Master Whetstone',   detail: '+6% ATK · Every 3rd strike deals +35% Cleave' },
+  iron_vow:         { name: 'Bulwark Signet',     detail: '+4% DEF · Guarding restores 3 HP & counters +40%' },
+  hunters_eye:      { name: "Falconer's Lens",    detail: '+4% crit · Ranged shots pierce & restore focus on crit' },
+  ember_heart:      { name: 'Cinder Lantern',     detail: 'Kills heal 2% HP & ignite adjacent foes' },
+  blood_chalice:    { name: "Traveler's Flask",   detail: 'Heal 18% max HP whenever you descend' },
+  stone_skin:       { name: 'Granite Pauldron',   detail: 'Take 8% less damage · Immune to wall-slam stun' },
+  vitality_root:    { name: 'Heartwood Tonic',    detail: '+10% max HP, healed now' },
+  pilgrims_lantern: { name: "Watchman's Beacon",  detail: '+1 torch radius · +15% flanking damage' },
+  gilded_skull:     { name: 'Merchant Seal',      detail: '+40% gold from kills · Crates drop extra supplies' },
+  sage_tome:        { name: "Tactician's Codex",  detail: '+15% XP · Skill cooldown −1 on every kill' },
+  phoenix_feather:  { name: 'Second Wind Seal',   detail: 'One extra revive this run · +2 ATK on revive' }
 };
 
 export const RELIC_COLOR = '#7fe0c8';

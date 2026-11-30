@@ -333,12 +333,12 @@ export class GameOverScreen {
 
     const s = this.summary;
     const lines = [
-      [t('gameover.floor'), `${(s.floorsCleared || 0) + 1}`],
+      [t('gameover.floor'), `${(s.floorsCleared || 0) + 1}${s.mode === 'blitz' ? '/10 BLITZ' : ''}`],
       [t('gameover.enemies'), s.enemiesDefeated || 0],
-      [t('gameover.items'), s.itemsUsed || 0],
-      [t('gameover.xp'), s.xpGained || 0],
+      ['PEAK STREAK', s.maxStreak ? `x${s.maxStreak}` : '—'],
+      ['WEAPON', s.weaponName ? this._fit(r, s.weaponName, 140, { size: uiSize(LAYOUT.statSize), family: FONT_MONO }) : '—'],
       [t('gameover.gold'), s.goldCollected || 0],
-      [t('gameover.turns'), s.turnsUsed || 0],
+      ['BOUNTIES', s.bountiesCleared || 0],
       ['', ''],
       [t('gameover.score'), s.score ?? 0]
     ];
@@ -409,6 +409,32 @@ export class GameOverScreen {
         glyph: '⌂',
         fontSize: 12
       });
+
+    // Shareable Run Chronicle pill at top-right of panel (F7 Developer Share standard).
+    const shW = 84, shH = 22;
+    const shX = p.x + p.w - shW - 14;
+    const shY = p.y + 12;
+    this._shareRect = { x: shX, y: shY, w: shW, h: shH };
+    drawIronActionButton(r, shX, shY, shW, shH, this._shared ? 'COPIED ✓' : 'SHARE', {
+      accent: this._shared ? COLOR.textHeal : IRON_PALETTE.brass,
+      fontSize: 9
+    });
+  }
+
+  _shareChronicle() {
+    const s = this.summary || {};
+    const modeTag = s.mode === 'blitz' ? 'BLITZ 10F' : 'DESCENT';
+    const syn = Array.isArray(s.duoSynergies) && s.duoSynergies.length
+      ? ` | Synergies: ${s.duoSynergies.join(', ')}` : '';
+    const text = `⚔ Shadow Depths (${modeTag}) — Floor ${(s.floorsCleared || 0) + 1} | Score ${s.score ?? 0} | Kills ${s.enemiesDefeated || 0} | Peak Streak x${s.maxStreak || 0} | Weapon: ${s.weaponName || 'Steel'}${syn}`;
+    this._shared = true;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        navigator.share({ title: 'Shadow Depths Chronicle', text }).catch(() => {});
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+    } catch { /* ignore */ }
   }
 
   handleInput(action) {
@@ -448,12 +474,20 @@ export class GameOverScreen {
       }
       return;
     }
+    if (idx === 3) {
+      this._shareChronicle();
+      return;
+    }
     if (idx === 0) this.bus.emit('request:newRun', {});
     else this.bus.emit('request:quitToTitle', {});
   }
 
   /** Hit-test for tap input. */
   hitTest(x, y) {
+    if (this._shareRect) {
+      const b = this._shareRect;
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return 3;
+    }
     const layout = this._layoutCache?.value;
     if (layout?.revive) {
       const b = layout.revive;

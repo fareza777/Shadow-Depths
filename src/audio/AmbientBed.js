@@ -1,32 +1,26 @@
 /**
- * AmbientBed — procedural atmosphere for the descent (no music, no files).
+ * AmbientBed — pure organic non-musical cavern atmosphere (Prinsip Salaf compliant).
  *
- * A continuous, low-level bed synthesised entirely from Web Audio primitives:
- *   • a brown-noise cave drone shaped by a slow-breathing lowpass filter,
- *   • two detuned sub-sines for a hollow underground hum,
- *   • randomly-scheduled water drips (with a faint cave echo) or, in fiery
- *     biomes, ember crackle, plus occasional wind gusts and, in the eerie
- *     biomes, a high detuned shimmer.
- *
- * Everything re-themes per biome (cutoff, drone pitch, drip cadence, mode), so
- * the Frozen Halls breathe airy wind while the Magma Foundry roars and crackles
- * — all from the same handful of nodes. Routed through the AudioManager master
- * gain, so the existing volume / mute controls apply.
+ * Synthesised strictly from filtered noise & tactile foley (zero musical drones,
+ * zero sustained tonal oscillators):
+ *   • brown-noise cavern air circulation through a slow-breathing lowpass filter,
+ *   • water droplets (bandpass bubble impulse + faint cave echo) or hearth crackles,
+ *   • biome-tuned wind gusts and occasional distant stone pebble tumbles.
  */
 
-// Per-biome character. gains are intentionally low — this is atmosphere, not
-// a soundtrack. mode 'drip' = water plinks, 'ember' = crackle pops.
+// Per-biome character. gains are intentionally low — subtle natural atmosphere.
+// mode 'drip' = water drops, 'ember' = fire crackle pops.
 const BIOME_AMB = {
-  forgotten_crypts:  { cutoff: 360, droneHz: 52, droneGain: 0.06, drip: [2600, 6000], dripHz: [520, 900], gust: [9000, 16000], gustGain: 0.05, mode: 'drip' },
-  bone_garden:       { cutoff: 520, droneHz: 48, droneGain: 0.05, drip: [5000, 11000], dripHz: [300, 520], gust: [6000, 12000], gustGain: 0.07, mode: 'drip' },
-  frozen_halls:      { cutoff: 900, droneHz: 60, droneGain: 0.04, drip: [7000, 15000], dripHz: [1100, 1700], gust: [4500, 9000], gustGain: 0.09, mode: 'drip', shimmer: true },
-  sunken_forest:     { cutoff: 600, droneHz: 46, droneGain: 0.05, drip: [1600, 4200], dripHz: [600, 1100], gust: [8000, 15000], gustGain: 0.05, mode: 'drip' },
-  iron_stronghold:   { cutoff: 300, droneHz: 41, droneGain: 0.08, drip: [6000, 13000], dripHz: [180, 320], gust: [10000, 18000], gustGain: 0.04, mode: 'drip' },
-  sun_cursed_sands:  { cutoff: 1100, droneHz: 50, droneGain: 0.03, drip: [9000, 18000], dripHz: [800, 1300], gust: [3500, 7500], gustGain: 0.10, mode: 'drip' },
-  mirror_vaults:     { cutoff: 800, droneHz: 58, droneGain: 0.04, drip: [4000, 9000], dripHz: [1000, 1900], gust: [9000, 16000], gustGain: 0.04, mode: 'drip', shimmer: true },
-  magma_foundry:     { cutoff: 280, droneHz: 38, droneGain: 0.09, drip: [1400, 3400], dripHz: [90, 200], gust: [7000, 13000], gustGain: 0.06, mode: 'ember' },
-  drowned_catacombs: { cutoff: 340, droneHz: 44, droneGain: 0.07, drip: [1200, 3000], dripHz: [420, 780], gust: [9000, 16000], gustGain: 0.05, mode: 'drip' },
-  void_sanctum:      { cutoff: 700, droneHz: 36, droneGain: 0.05, drip: [6000, 13000], dripHz: [1400, 2200], gust: [8000, 15000], gustGain: 0.05, mode: 'drip', shimmer: true }
+  forgotten_crypts:  { cutoff: 340, airGain: 0.42, drip: [2800, 6200], dripHz: [780, 1300], gust: [9000, 16000], gustGain: 0.05, mode: 'drip' },
+  bone_garden:       { cutoff: 480, airGain: 0.38, drip: [5000, 11000], dripHz: [520, 900], gust: [6000, 12000], gustGain: 0.07, mode: 'drip', pebbles: true },
+  frozen_halls:      { cutoff: 820, airGain: 0.34, drip: [7000, 15000], dripHz: [1400, 2100], gust: [4200, 8800], gustGain: 0.09, mode: 'drip' },
+  sunken_forest:     { cutoff: 560, airGain: 0.40, drip: [1800, 4400], dripHz: [900, 1500], gust: [8000, 15000], gustGain: 0.05, mode: 'drip' },
+  iron_stronghold:   { cutoff: 290, airGain: 0.48, drip: [6000, 13000], dripHz: [420, 740], gust: [10000, 18000], gustGain: 0.04, mode: 'drip', pebbles: true },
+  sun_cursed_sands:  { cutoff: 980, airGain: 0.36, drip: [9000, 18000], dripHz: [1100, 1700], gust: [3400, 7200], gustGain: 0.10, mode: 'drip' },
+  mirror_vaults:     { cutoff: 720, airGain: 0.34, drip: [4200, 9200], dripHz: [1200, 1900], gust: [9000, 16000], gustGain: 0.05, mode: 'drip' },
+  magma_foundry:     { cutoff: 260, airGain: 0.52, drip: [1400, 3200], dripHz: [320, 620], gust: [6800, 12500], gustGain: 0.06, mode: 'ember', pebbles: true },
+  drowned_catacombs: { cutoff: 320, airGain: 0.46, drip: [1200, 2900], dripHz: [680, 1200], gust: [9000, 16000], gustGain: 0.05, mode: 'drip' },
+  void_sanctum:      { cutoff: 620, airGain: 0.36, drip: [6000, 13000], dripHz: [1000, 1600], gust: [7500, 14500], gustGain: 0.06, mode: 'drip', pebbles: true }
 };
 
 export class AmbientBed {
@@ -47,7 +41,7 @@ export class AmbientBed {
     this._noiseBuf = this._makeNoise(2.4);
   }
 
-  /** Brown-ish noise buffer (looped for the drone + reused for gusts). */
+  /** Brown-ish noise buffer (looped for natural cavern air + gusts/foliage). */
   _makeNoise(seconds) {
     const sr = this.ctx.sampleRate;
     const len = Math.floor(sr * seconds);
@@ -67,35 +61,27 @@ export class AmbientBed {
     this._running = true;
     const ctx = this.ctx;
 
-    // --- drone bed: brown noise → breathing lowpass ---
+    // --- natural cavern air bed: brown noise → slow-breathing lowpass ---
     const noise = ctx.createBufferSource();
     noise.buffer = this._noiseBuf;
     noise.loop = true;
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
     lp.frequency.value = this._params.cutoff;
-    lp.Q.value = 0.7;
+    lp.Q.value = 0.65;
     const ng = ctx.createGain();
-    ng.gain.value = 0.5;
+    ng.gain.value = this._params.airGain ?? 0.42;
     noise.connect(lp); lp.connect(ng); ng.connect(this.out);
     noise.start();
     this._lp = lp;
+    this._airG = ng;
 
-    // --- hollow sub hum: two detuned sines ---
-    const oscG = ctx.createGain();
-    oscG.gain.value = this._params.droneGain;
-    oscG.connect(this.out);
-    const o1 = ctx.createOscillator(); o1.type = 'sine'; o1.frequency.value = this._params.droneHz;
-    const o2 = ctx.createOscillator(); o2.type = 'sine'; o2.frequency.value = this._params.droneHz * 1.008;
-    o1.connect(oscG); o2.connect(oscG); o1.start(); o2.start();
-    this._o1 = o1; this._o2 = o2; this._oscG = oscG;
-
-    // --- slow breathing LFO on the filter cutoff ---
-    const lfo = ctx.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 0.06;
-    const lfoG = ctx.createGain(); lfoG.gain.value = 90;
+    // --- ultra-slow air draft modulation on filter cutoff (non-audible 0.05 Hz) ---
+    const lfo = ctx.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 0.05;
+    const lfoG = ctx.createGain(); lfoG.gain.value = 75;
     lfo.connect(lfoG); lfoG.connect(lp.frequency); lfo.start();
 
-    this._persist.push(noise, o1, o2, lfo);
+    this._persist.push(noise, lfo);
 
     const now = ctx.currentTime;
     this.out.gain.setValueAtTime(0, now);
@@ -103,21 +89,19 @@ export class AmbientBed {
 
     this._scheduleDrip();
     this._scheduleGust();
-    if (this._params.shimmer) this._scheduleShimmer();
+    if (this._params.pebbles) this._schedulePebbles();
   }
 
   setBiome(id) {
     const p = BIOME_AMB[id] || BIOME_AMB.forgotten_crypts;
-    const changedShimmer = p.shimmer && this._params && !this._params.shimmer;
+    const startPebbles = p.pebbles && this._params && !this._params.pebbles;
     this._biome = id;
     this._params = p;
     if (!this._running) return;
     const now = this.ctx.currentTime;
     this._lp?.frequency.setTargetAtTime(p.cutoff, now, 1.5);
-    this._o1?.frequency.setTargetAtTime(p.droneHz, now, 1.5);
-    this._o2?.frequency.setTargetAtTime(p.droneHz * 1.008, now, 1.5);
-    this._oscG?.gain.setTargetAtTime(p.droneGain, now, 1.5);
-    if (changedShimmer) this._scheduleShimmer();
+    this._airG?.gain.setTargetAtTime(p.airGain ?? 0.42, now, 1.5);
+    if (startPebbles) this._schedulePebbles();
   }
 
   setGain(v) {
@@ -135,10 +119,10 @@ export class AmbientBed {
     this._timers = [];
     for (const n of this._persist) { try { n.stop(now + 1.2); } catch { /* already stopped */ } }
     this._persist = [];
-    this._lp = this._o1 = this._o2 = this._oscG = null;
+    this._lp = this._airG = null;
   }
 
-  // --- scheduled one-shots --------------------------------------------
+  // --- scheduled natural foley one-shots -------------------------------
   _later(fn, ms) {
     const id = setTimeout(() => {
       this._timers = this._timers.filter((t) => t !== id);
@@ -157,27 +141,31 @@ export class AmbientBed {
   }
 
   _drip() {
+    // Pure filtered noise droplet plip (non-musical water impulse + subtle cave echo).
     const ctx = this.ctx; const now = ctx.currentTime;
     const [lo, hi] = this._params.dripHz;
     const f = lo + Math.random() * (hi - lo);
-    const o = ctx.createOscillator();
-    o.type = 'sine';
-    o.frequency.setValueAtTime(f * 1.7, now);
-    o.frequency.exponentialRampToValueAtTime(f, now + 0.05);
+    const src = ctx.createBufferSource();
+    src.buffer = this._noiseBuf;
+    src.loop = true;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(f * 1.4, now);
+    bp.frequency.exponentialRampToValueAtTime(f, now + 0.035);
+    bp.Q.value = 6.5;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.exponentialRampToValueAtTime(0.13, now + 0.006);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
-    // faint cave echo
-    const dly = ctx.createDelay(); dly.delayTime.value = 0.19;
-    const fb = ctx.createGain(); fb.gain.value = 0.28;
-    o.connect(g); g.connect(this.out);
+    g.gain.exponentialRampToValueAtTime(0.11, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+    const dly = ctx.createDelay(); dly.delayTime.value = 0.18;
+    const fb = ctx.createGain(); fb.gain.value = 0.22;
+    src.connect(bp); bp.connect(g); g.connect(this.out);
     g.connect(dly); dly.connect(fb); fb.connect(dly); dly.connect(this.out);
-    o.start(now); o.stop(now + 0.6);
+    src.start(now); src.stop(now + 0.12);
   }
 
   _ember() {
-    // a small cluster of crackle pops
+    // Cluster of organic firewood/ember crackle pops.
     const ctx = this.ctx;
     const pops = 2 + Math.floor(Math.random() * 3);
     for (let i = 0; i < pops; i++) {
@@ -205,7 +193,7 @@ export class AmbientBed {
     const ctx = this.ctx; const now = ctx.currentTime;
     const src = ctx.createBufferSource(); src.buffer = this._noiseBuf; src.loop = true;
     const bp = ctx.createBiquadFilter(); bp.type = 'bandpass';
-    bp.frequency.value = 500 + Math.random() * 700; bp.Q.value = 0.8;
+    bp.frequency.value = 460 + Math.random() * 640; bp.Q.value = 0.8;
     const g = ctx.createGain(); g.gain.value = 0.0001;
     src.connect(bp); bp.connect(g); g.connect(this.out);
     const peak = this._params.gustGain;
@@ -215,21 +203,26 @@ export class AmbientBed {
     src.start(now); src.stop(now + 3.8);
   }
 
-  _scheduleShimmer() {
-    if (!this._running || !this._params.shimmer) return;
-    this._later(() => { this._shimmer(); this._scheduleShimmer(); }, 7000 + Math.random() * 11000);
+  _schedulePebbles() {
+    if (!this._running || !this._params.pebbles) return;
+    this._later(() => { this._pebbles(); this._schedulePebbles(); }, 9500 + Math.random() * 14000);
   }
 
-  _shimmer() {
-    const ctx = this.ctx; const now = ctx.currentTime;
-    const base = 760 + Math.random() * 700;
-    const g = ctx.createGain(); g.gain.value = 0.0001; g.connect(this.out);
-    const a = ctx.createOscillator(); a.type = 'sine'; a.frequency.value = base;
-    const b = ctx.createOscillator(); b.type = 'sine'; b.frequency.value = base * 1.004;
-    a.connect(g); b.connect(g);
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.035, now + 1.8);
-    g.gain.linearRampToValueAtTime(0.0001, now + 4.5);
-    a.start(now); b.start(now); a.stop(now + 4.8); b.stop(now + 4.8);
+  _pebbles() {
+    // Distant falling gravel/stone pebbles in cavernous corridors.
+    const ctx = this.ctx;
+    const taps = 2 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < taps; i++) {
+      const t = ctx.currentTime + i * (0.07 + Math.random() * 0.09);
+      const src = ctx.createBufferSource(); src.buffer = this._noiseBuf; src.loop = true;
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass';
+      bp.frequency.value = 950 + Math.random() * 1400; bp.Q.value = 2.6;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.045 * (1 - i * 0.18), t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.045);
+      src.connect(bp); bp.connect(g); g.connect(this.out);
+      src.start(t); src.stop(t + 0.06);
+    }
   }
 }

@@ -29,7 +29,9 @@ import { fireTriggers } from './TriggerSystem.js';
 import { hasLineOfSight } from '../entities/behaviors/RangedBehavior.js';
 import { onHeroKill, passiveFlatDamageReduction } from '../gameplay/heroPassives.js';
 import { dirTo, flankMultiplier } from '../gameplay/flanking.js';
-import { onRelicKill, relicDamageTakenMul } from '../gameplay/relics.js';
+import { onRelicKill, relicDamageTakenMul, hasRelic } from '../gameplay/relics.js';
+import { StatusEffects } from './StatusEffects.js';
+import { HAZARDS, hazardDamage } from '../gameplay/hazards.js';
 
 export class CombatSystem {
   /**
@@ -39,6 +41,7 @@ export class CombatSystem {
     this.bus = bus;
     this.balance = balance;
     this.rng = rng.fork('combat');
+    this._archetypeRng = rng.fork('archetype');
     this.pathfinding = pathfinding;
   }
 
@@ -139,7 +142,22 @@ export class CombatSystem {
 
   _doMelee(actor, targetPos, ctx, meta) {
     const { floor } = ctx;
-    const target = floor.entityAt(targetPos.x, targetPos.y);
+    let target = floor.entityAt(targetPos.x, targetPos.y);
+    // Telegraphed multi-tile boss shockwave: hits player if still standing on
+    // any marked danger tile, cleanly dodged if the player sidestepped!
+    if (meta?.shockwaveTiles && Array.isArray(meta.shockwaveTiles)) {
+      const p = ctx.player;
+      const inZone = p && !p.isDead && meta.shockwaveTiles.some((pt) => pt.x === p.x && pt.y === p.y);
+      if (!inZone) {
+        if (p) {
+          this.bus.emit('entity:attacked', {
+            attacker: actor, target: p, damage: 0, isCrit: false, isMiss: true, kind: 'melee'
+          });
+        }
+        return true;
+      }
+      target = p;
+    }
     if (!target || target.isDead) return true; // turn still spent
 
     if (meta?.missChance && this.rng.chance(meta.missChance)) {
@@ -163,11 +181,13 @@ export class CombatSystem {
     if (!target || target.isDead) return true;
     if (!hasLineOfSight(floor, actor, target)) return true; // missed — no LOS
     const dist = Math.abs(target.x - actor.x) + Math.abs(target.y - actor.y);
+    let maxFocusShot = false;
     if (actor.kind === 'player') {
       if (dist <= 1) {
         this.bus.emit('entity:attacked', { attacker: actor, target, damage: 0, isCrit: false, isMiss: true, kind: 'ranged' });
         return true;
       }
+      maxFocusShot = (actor.rangedFocus || 0) >= (actor.rangedFocusMax || 3);
       if (typeof actor.spendRangedFocus === 'function' && !actor.spendRangedFocus(1)) {
         this.bus.emit('entity:attacked', { attacker: actor, target, damage: 0, isCrit: false, isMiss: true, kind: 'ranged' });
         return false;
@@ -178,7 +198,7 @@ export class CombatSystem {
         return true;
       }
     }
-    this._resolveHit(actor, target, 'ranged', ctx);
+    this._resolveHit(actor, target, 'ranged', { ...ctx, maxFocusShot });
     return true;
   }
 
@@ -211,6 +231,7 @@ export class CombatSystem {
       if (depth >= 30) finalDamage += 1;
       if (depth >= 60) finalDamage += 1;
     }
+    let parried = false;
     if (target.kind === 'player') {
       const flat = passiveFlatDamageReduction(target, ctx.floor, attacker);
       if (flat > 0) finalDamage = Math.max(1, finalDamage - flat);
@@ -221,31 +242,167 @@ export class CombatSystem {
         const relicMul = relicDamageTakenMul(target);
         if (relicMul !== 1) finalDamage = Math.max(1, Math.round(finalDamage * relicMul));
       }
+      // Duo Synergy — Sentinel (Ward + Hunt): standing beside a wall/pillar cuts damage 20%!
+      if (target.duoSynergies?.includes('sentinel') && ctx.floor) {
+        const adjWall = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => {
+          const nt = ctx.floor.tileAt?.(target.x + dx, target.y + dy);
+          return nt && nt.type === 2;
+        });
+        if (adjWall) finalDamage = Math.max(1, Math.round(finalDamage * 0.8));
+      }
+      // Guard Stance / Parry: halves incoming melee blow and triggers an immediate counter-strike!
+      if (target._guardActive && kind === 'melee' && attacker.kind === 'enemy') {
+        parried = true;
+        target._guardActive = false;
+        const hasBulwark = hasRelic(target, 'iron_vow');
+        finalDamage = Math.max(1, Math.round(finalDamage * (hasBulwark ? 0.35 : 0.45)));
+      }
     }
     // A graze lands for reduced damage (never a crit).
     if (graze) finalDamage = Math.max(1, Math.round(finalDamage * (c.grazeDamage ?? 0.5)));
     // Positional bonus (melee only): hitting a foe in the flank/back hurts more.
     let isBackstab = false;
+    let isFlank = false;
     if (kind === 'melee') {
-      const fm = flankMultiplier(attacker, target, c);
+      let fm = flankMultiplier(attacker, target, c);
       if (fm > 1) {
+        if (attacker.kind === 'player' && hasRelic(attacker, 'pilgrims_lantern')) fm += 0.15;
         finalDamage = Math.max(1, Math.round(finalDamage * fm));
+        isFlank = true;
         isBackstab = fm >= (c.backstabMult ?? 1.5);
       }
     }
     // The attacker turns to face whoever it just struck.
     attacker.facing = dirTo(attacker, target);
+    const archetype = attacker.kind === 'player' && typeof attacker.weaponArchetype === 'function'
+      ? attacker.weaponArchetype() : null;
     if (attacker.kind === 'player') attacker._lastAttackKind = kind;
-    const isCrit = !graze && raw.isCrit && !isRangedWeaponMelee;
+    let isCrit = !graze && raw.isCrit && !isRangedWeaponMelee;
+    // Dagger / Twin Blades Ambush: +20% bonus crit on flank/backstab or full-HP target!
+    if (!isCrit && !graze && archetype === 'dagger' && kind === 'melee'
+      && (isFlank || isBackstab || target.stats.hp === target.stats.hpMax)) {
+      if (this._archetypeRng.chance(0.20)) {
+        isCrit = true;
+        finalDamage = Math.max(c.minDamage, Math.round(finalDamage * (c.critMultiplier || 2)));
+        this.bus.emit('combat:archetype', { target, label: 'AMBUSH!', color: '#c8e4ff' });
+      }
+    }
+    // Bow / Crossbow Pinned Shot at max focus: +25% bonus damage + 1-turn slow!
+    if (kind === 'ranged' && attacker.kind === 'player' && ctx.maxFocusShot) {
+      finalDamage = Math.max(1, Math.round(finalDamage * 1.25));
+      StatusEffects.apply(target, { status: 'slow', value: 1, duration: 2 }, this.bus);
+      this.bus.emit('combat:archetype', { target, label: 'PINNED!', color: '#9ad0ff' });
+    }
     const hpPctBefore = target.stats.hp / Math.max(1, target.stats.hpMax);
     const dealt = target.takeDamage(finalDamage);
     const hpPctAfter = target.stats.hp / Math.max(1, target.stats.hpMax);
 
+    // Momentum Streak: unguarded enemy hit breaks streak; Parried hit preserves it!
+    if (target.kind === 'player' && attacker.kind === 'enemy' && dealt > 0 && !parried) {
+      target.resetStreak?.();
+    }
+    // Resolve Gauge build on player strikes!
+    if (attacker.kind === 'player' && dealt > 0) {
+      attacker.addResolve?.(isCrit ? 22 : 12);
+    }
+
     this.bus.emit('entity:attacked', {
       attacker, target, damage: dealt, isCrit, isMiss: false,
-      isGraze: graze, isBackstab, isRangedWeaponMelee, kind
+      isGraze: graze, isBackstab, isFlank, isRangedWeaponMelee, kind, archetype
     });
     this.bus.emit('entity:damaged', { entity: target, amount: dealt, source: attacker, isCrit });
+
+    // Parry Counter-Strike (resolves right after absorbing the parried blow).
+    if (parried && !target.isDead && !attacker.isDead) {
+      const hasBulwark = hasRelic(target, 'iron_vow');
+      if (hasBulwark) {
+        const h = target.heal(3);
+        if (h > 0) this.bus.emit('entity:healed', { entity: target, amount: h, source: 'parry' });
+      }
+      target.addResolve?.(28);
+      const streak = target.bumpStreak?.() || 0;
+      if (streak >= 2) this.bus.emit('combat:streak', { entity: target, streak });
+      const counterDmg = Math.max(2, Math.round(this._attackStat(target) * (hasBulwark ? 1.05 : 0.65)));
+      const cDealt = attacker.takeDamage(counterDmg);
+      this.bus.emit('combat:parry', { defender: target, attacker, counterDamage: cDealt });
+      this.bus.emit('entity:attacked', {
+        attacker: target, target: attacker, damage: cDealt, isCrit: hasBulwark, isMiss: false, kind: 'melee',
+        archetype: typeof target.weaponArchetype === 'function' ? target.weaponArchetype() : null
+      });
+      this.bus.emit('entity:damaged', { entity: attacker, amount: cDealt, source: target, isCrit: hasBulwark });
+      if (attacker.isDead) this._handleDeath(attacker, target, ctx);
+      // Duo Synergy — Juggernaut (Fury + Ward): Parry unleashes 3×3 shockwave + Shattered!
+      if (target.duoSynergies?.includes('juggernaut') && ctx.floor) {
+        const waveDmg = Math.max(2, Math.round(this._attackStat(target) * 0.45));
+        for (const e of [...ctx.floor.enemies()]) {
+          if (e.isDead) continue;
+          if (Math.max(Math.abs(e.x - target.x), Math.abs(e.y - target.y)) <= 1) {
+            StatusEffects.apply(e, { status: 'def_debuff', value: 2, duration: 3 }, this.bus);
+            if (e !== attacker) {
+              const wd = e.takeDamage(waveDmg);
+              this.bus.emit('entity:damaged', { entity: e, amount: wd, source: target, isCrit: false });
+              if (e.isDead) this._handleDeath(e, target, ctx);
+            }
+          }
+        }
+        this.bus.emit('combat:archetype', { target, label: 'JUGGERNAUT!', color: '#ffe082' });
+      }
+    }
+
+    // Tactical Weapon Archetype Movesets + Knockback + Wall/Hazard Slam + Relic Procs.
+    if (attacker.kind === 'player' && target.kind === 'enemy' && dealt > 0 && ctx.floor) {
+      if (kind === 'melee') {
+        attacker._strikeCount = (attacker._strikeCount || 0) + 1;
+        // Greatsword / Axe: 3-tile wide arc sweep splashes adjacent flank foes!
+        if (archetype === 'greatsword') {
+          this._applyArcSweep(attacker, target, dealt, ctx);
+        }
+        // Spear / Halberd: pierces an enemy standing directly behind target!
+        if (archetype === 'spear') {
+          this._trySpearPierce(attacker, target, dealt, ctx);
+        }
+        // Warhammer / Mace: Armor Shatter (-2 DEF) + guaranteed Knockback every 2nd strike!
+        const hammerShove = archetype === 'hammer' && (attacker._strikeCount % 2 === 0);
+        if (archetype === 'hammer' && !target.isDead) {
+          StatusEffects.apply(target, { status: 'def_debuff', value: 2, duration: 3 }, this.bus);
+          this.bus.emit('combat:archetype', { target, label: 'SHATTER!', color: '#e8c47a' });
+        }
+        // Dagger / Twin: bonus 40% off-hand Flurry strike on Crit!
+        if (archetype === 'dagger' && isCrit && !target.isDead) {
+          const flurryDmg = Math.max(1, Math.round(dealt * 0.4));
+          const fDealt = target.takeDamage(flurryDmg);
+          this.bus.emit('combat:archetype', { target, label: 'FLURRY!', color: '#c8e4ff' });
+          this.bus.emit('entity:damaged', { entity: target, amount: fDealt, source: attacker, isCrit: false });
+        }
+        const whetstoneCleave = hasRelic(attacker, 'whetstone_idol') && (attacker._strikeCount % 3 === 0);
+        if (whetstoneCleave && !target.isDead) {
+          this._applyCleave(attacker, target, ctx);
+        }
+        // Heavy Crit, Hammer 2nd-hit shove, or 3rd-strike Cleave knocks non-boss enemies back 1 tile!
+        const isBoss = target.defId?.startsWith('boss_');
+        if (!target.isDead && !isBoss && (isCrit || whetstoneCleave || hammerShove)) {
+          this._tryKnockback(attacker, target, dealt, ctx);
+        }
+        // Duo Synergy — Wildfire (Fury + Arcane): Crits ignite target & scorch adjacent foes!
+        if (isCrit && attacker.duoSynergies?.includes('wildfire') && ctx.floor) {
+          StatusEffects.apply(target, { status: 'burn', value: 2, duration: 3 }, this.bus);
+          const emberDmg = Math.max(2, Math.round(dealt * 0.3));
+          for (const e of [...ctx.floor.enemies()]) {
+            if (e.isDead || e === target) continue;
+            if (Math.abs(e.x - target.x) + Math.abs(e.y - target.y) <= 1) {
+              const ed = e.takeDamage(emberDmg);
+              StatusEffects.apply(e, { status: 'burn', value: 1, duration: 2 }, this.bus);
+              this.bus.emit('entity:damaged', { entity: e, amount: ed, source: attacker, isCrit: false });
+              if (e.isDead) this._handleDeath(e, attacker, ctx);
+            }
+          }
+          this.bus.emit('combat:archetype', { target, label: 'WILDFIRE!', color: '#ff8844' });
+        }
+      } else if (kind === 'ranged' && hasRelic(attacker, 'hunters_eye')) {
+        if (isCrit) attacker.restoreRangedFocus?.(1);
+        this._tryRangedPierce(attacker, target, dealt, ctx);
+      }
+    }
 
     // Attacker on-hit effects via EffectRegistry (weapon onHit list + skill lifesteal).
     this._applyAttackerOnHit(attacker, target, dealt);
@@ -287,6 +444,136 @@ export class CombatSystem {
     fireTriggers('onHpBelow', defCtx);
 
     if (target.isDead) this._handleDeath(target, attacker, ctx);
+  }
+
+  _applyCleave(attacker, primary, ctx) {
+    const floor = ctx.floor;
+    const cleaveDmg = Math.max(2, Math.round(this._attackStat(attacker) * 0.35));
+    let hitAny = false;
+    for (const e of [...floor.enemies()]) {
+      if (e.isDead || e === primary) continue;
+      const d = Math.abs(e.x - primary.x) + Math.abs(e.y - primary.y);
+      if (d > 1) continue;
+      hitAny = true;
+      const dealt = e.takeDamage(cleaveDmg);
+      this.bus.emit('entity:damaged', { entity: e, amount: dealt, source: attacker, isCrit: false });
+      if (e.isDead) this._handleDeath(e, attacker, ctx);
+    }
+    if (hitAny) this.bus.emit('combat:cleave', { attacker, target: primary });
+  }
+
+  /** Greatsword / Axe: 3-tile wide arc sweep splashes up to 2 adjacent enemies. */
+  _applyArcSweep(attacker, primary, baseDamage, ctx) {
+    const floor = ctx.floor;
+    const splashDmg = Math.max(2, Math.round(baseDamage * 0.55));
+    let swept = 0;
+    for (const e of [...floor.enemies()]) {
+      if (e.isDead || e === primary) continue;
+      const dA = Math.max(Math.abs(e.x - attacker.x), Math.abs(e.y - attacker.y));
+      const dT = Math.abs(e.x - primary.x) + Math.abs(e.y - primary.y);
+      if (dA <= 1 && dT <= 2) {
+        swept++;
+        const dealt = e.takeDamage(splashDmg);
+        this.bus.emit('entity:damaged', { entity: e, amount: dealt, source: attacker, isCrit: false });
+        if (e.isDead) this._handleDeath(e, attacker, ctx);
+        if (swept >= 2) break;
+      }
+    }
+    if (swept > 0) this.bus.emit('combat:archetype', { target: primary, label: 'SWEEP!', color: '#f0b860' });
+  }
+
+  /** Spear / Halberd: pierces an enemy standing directly behind the primary target. */
+  _trySpearPierce(attacker, primary, baseDamage, ctx) {
+    const floor = ctx.floor;
+    const dx = Math.sign(primary.x - attacker.x);
+    const dy = Math.sign(primary.y - attacker.y);
+    if (dx === 0 && dy === 0) return;
+    const behind = floor.entityAt?.(primary.x + dx, primary.y + dy);
+    if (!behind || behind.kind !== 'enemy' || behind.isDead) return;
+    const pDmg = Math.max(2, Math.round(baseDamage * 0.65));
+    const dealt = behind.takeDamage(pDmg);
+    this.bus.emit('combat:archetype', { target: behind, label: 'PIERCE!', color: '#d4e4ff' });
+    this.bus.emit('entity:damaged', { entity: behind, amount: dealt, source: attacker, isCrit: false });
+    if (behind.isDead) this._handleDeath(behind, attacker, ctx);
+  }
+
+  _tryKnockback(attacker, target, baseDamage, ctx) {
+    const floor = ctx.floor;
+    const dx = Math.sign(target.x - attacker.x);
+    const dy = Math.sign(target.y - attacker.y);
+    if (dx === 0 && dy === 0) return;
+    const nx = target.x + dx;
+    const ny = target.y + dy;
+    const nextTile = floor.tileAt?.(nx, ny);
+    if (!nextTile) return;
+    // Shoved directly into an explosive oil barrel → instant barrel detonation!
+    if (nextTile.prop?.kind === 'oil_barrel') {
+      attacker.addResolve?.(22);
+      this.bus.emit('combat:hazardSlam', { attacker, target, x: nx, y: ny, label: 'BARREL SLAM!' });
+      this.bus.emit('combat:detonateBarrel', { x: nx, y: ny, by: attacker });
+      return;
+    }
+    if (floor.isPassable(nx, ny)) {
+      const from = { x: target.x, y: target.y };
+      floor.moveEntity(target, nx, ny);
+      this.bus.emit('entity:moved', { entity: target, from, to: { x: nx, y: ny } });
+      // Environmental Hazard Shove: pushing an enemy onto an armed trap or biome hazard!
+      if (nextTile.hazard?.armed) {
+        const hz = nextTile.hazard;
+        hz.armed = false;
+        hz.revealed = true;
+        floor.touchRender?.();
+        const fIdx = floor.definition?.index ?? ctx.floorIndex ?? 0;
+        const hSpec = HAZARDS[hz.type];
+        const trapDmg = Math.max(6, hazardDamage(hz.type, fIdx) + 4);
+        const dealt = target.takeDamage(trapDmg);
+        if (hSpec?.status) StatusEffects.apply(target, hSpec.status, this.bus);
+        attacker.addResolve?.(22);
+        this.bus.emit('combat:hazardSlam', { attacker, target, x: nx, y: ny, label: 'TRAP SLAM!' });
+        this.bus.emit('entity:damaged', { entity: target, amount: dealt, source: 'hazard', isCrit: true });
+        if (target.isDead) this._handleDeath(target, attacker, ctx);
+        return;
+      }
+      const pm = nextTile.pressure?.mechanic;
+      if (pm === 'lava_pressure' || pm === 'heat_fatigue' || pm === 'slow_tiles' || pm === 'bleed_tiles') {
+        const pDmg = Math.max(4, Math.round(baseDamage * 0.35));
+        const dealt = target.takeDamage(pDmg);
+        if (pm === 'slow_tiles') StatusEffects.apply(target, { status: 'freeze', value: 1, duration: 2 }, this.bus);
+        else StatusEffects.apply(target, { status: 'burn', value: 2, duration: 2 }, this.bus);
+        attacker.addResolve?.(18);
+        this.bus.emit('combat:hazardSlam', {
+          attacker, target, x: nx, y: ny,
+          label: pm === 'slow_tiles' ? 'FROST SLAM!' : 'HAZARD SLAM!'
+        });
+        this.bus.emit('entity:damaged', { entity: target, amount: dealt, source: 'terrain', isCrit: false });
+        if (target.isDead) this._handleDeath(target, attacker, ctx);
+      }
+      return;
+    }
+    // Slammed into a solid wall or pillar → bonus Wall-Slam damage + 1-turn stun!
+    const isWalkable = typeof nextTile.isWalkable === 'function' ? nextTile.isWalkable() : !!nextTile.walkable;
+    if (!isWalkable) {
+      const slamDmg = Math.max(2, Math.round(baseDamage * 0.25));
+      const dealt = target.takeDamage(slamDmg);
+      StatusEffects.apply(target, { status: 'stun', value: 1, duration: 1 }, this.bus);
+      attacker.addResolve?.(22);
+      this.bus.emit('combat:wallSlam', { attacker, target, x: target.x, y: target.y, damage: dealt });
+      this.bus.emit('entity:damaged', { entity: target, amount: dealt, source: attacker, isCrit: false });
+      if (target.isDead) this._handleDeath(target, attacker, ctx);
+    }
+  }
+
+  _tryRangedPierce(attacker, target, baseDamage, ctx) {
+    const floor = ctx.floor;
+    const dx = Math.sign(target.x - attacker.x);
+    const dy = Math.sign(target.y - attacker.y);
+    if (dx === 0 && dy === 0) return;
+    const behind = floor.entityAt?.(target.x + dx, target.y + dy);
+    if (!behind || behind.kind !== 'enemy' || behind.isDead) return;
+    const pDmg = Math.max(1, Math.round(baseDamage * 0.6));
+    const dealt = behind.takeDamage(pDmg);
+    this.bus.emit('entity:damaged', { entity: behind, amount: dealt, source: attacker, isCrit: false });
+    if (behind.isDead) this._handleDeath(behind, attacker, ctx);
   }
 
   _applyAttackerOnHit(attacker, target, dealt) {
@@ -331,6 +618,9 @@ export class CombatSystem {
       const restored = Math.floor(entity.stats.hpMax * healPct);
       entity.stats.hp = restored;
       this.bus.emit('entity:healed', { entity, amount: restored, source: 'revive_charm' });
+      if (hasRelic(entity, 'phoenix_feather')) {
+        StatusEffects.apply(entity, { status: 'atk_buff', value: 2, duration: 6 }, this.bus);
+      }
       this.bus.emit('player:revived', { entity });
       return;
     }
@@ -338,6 +628,30 @@ export class CombatSystem {
 
     if (entity.kind === 'enemy' && killer && killer.kind === 'player') {
       onHeroKill(killer, { kind: killer._lastAttackKind || 'melee' });
+      killer.addResolve?.(24);
+      const streak = killer.bumpStreak?.() || 0;
+      if (streak >= 2) this.bus.emit('combat:streak', { entity: killer, streak });
+      // Tactician's Codex OR Duo Synergy Executioner (Fury + Hunt): kills shave skill cooldown!
+      if ((hasRelic(killer, 'sage_tome') || killer.duoSynergies?.includes('executioner'))
+        && (killer.spellCooldown || 0) > 0) {
+        killer.spellCooldown = Math.max(0, killer.spellCooldown - 1);
+      }
+      if (killer.duoSynergies?.includes('executioner')) {
+        StatusEffects.apply(killer, { status: 'atk_buff', value: 1, duration: 3 }, this.bus);
+      }
+      // Cinder Lantern: kills ignite adjacent enemies for scorch damage.
+      if (hasRelic(killer, 'ember_heart') && ctx.floor) {
+        const scorch = 2 + Math.floor((ctx.floor.index || 0) / 10);
+        for (const e of [...ctx.floor.enemies()]) {
+          if (e.isDead || e === entity) continue;
+          if (Math.abs(e.x - entity.x) + Math.abs(e.y - entity.y) === 1) {
+            const d = e.takeDamage(scorch);
+            this.bus.emit('entity:damaged', { entity: e, amount: d, source: killer, isCrit: false });
+            StatusEffects.apply(e, { status: 'burn', value: 1, duration: 2 }, this.bus);
+            if (e.isDead) this._handleDeath(e, killer, ctx);
+          }
+        }
+      }
       const relicHeal = onRelicKill(killer);
       if (relicHeal > 0) this.bus.emit('entity:healed', { entity: killer, amount: relicHeal, source: 'relic' });
       // Pre-roll gold for deterministic credit.

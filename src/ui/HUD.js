@@ -64,6 +64,7 @@ export class HUD {
       p.stats.hp, p.stats.hpMax,
       p.xp, Number.isFinite(xpNeed) ? xpNeed : 'max',
       p.level, p.gold, p.reviveCharges,
+      p.resolve || 0, p.comboStreak || 0,
       statParts, statuses, skills,
       floorIndex, totalFloors, mode || '',
       def.name || '', def.type || '', def.specialEnemyId || ''
@@ -113,6 +114,21 @@ export class HUD {
     r.drawText(xpMaxed ? 'MAX XP' : `${p.xp}/${xpNeed} XP`, Layout.canvasW - 12, xpY,
       { size: uiSize(11), bold: true, align: 'right', family: FONT_MONO });
 
+    // Slim Resolve / Overdrive momentum meter tucked cleanly under XP bar.
+    const resVal = Math.max(0, Math.min(100, p.resolve || 0));
+    const resY = xpY + 12;
+    const resW = Layout.canvasW - 96;
+    const overReady = resVal >= 100;
+    r.drawRect(88, resY, resW, 4, '#14101c');
+    if (resVal > 0) {
+      r.drawRect(88, resY, Math.round((resW * resVal) / 100), 4, overReady ? '#fff0a0' : '#d49a42');
+    }
+    if (overReady) {
+      r.drawText('OVERDRIVE', 88, resY - 1, {
+        size: uiSize(7), bold: true, family: FONT_MONO, color: '#fff5d0'
+      });
+    }
+
     const atk = p.totalAtk();
     const def = p.totalDef();
     const crit = Math.round(p.critChance() * 100);
@@ -127,6 +143,17 @@ export class HUD {
     r.drawRect(6, statY - 2, Layout.canvasW - 12 - goldReserve, 15, 'rgba(8,6,12,0.92)');
     r.drawText(statParts.join('  '), 8, statY,
       { size: uiSize(11), color: COLOR.textMuted, family: FONT_MONO });
+    if ((p.comboStreak || 0) >= 2) {
+      const sLabel = `x${p.comboStreak} STREAK`;
+      const sw = Math.max(54, 12 + sLabel.length * 6);
+      const sx = Layout.canvasW - goldReserve - sw - 68;
+      r.drawRect(sx, statY - 2, sw, 14, p.comboStreak >= 4 ? '#4a1c10' : '#3a2a12');
+      r.drawStrokedRect(sx, statY - 2, sw, 14, p.comboStreak >= 4 ? '#ff8844' : '#f1d49a', 1);
+      r.drawText(sLabel, sx + sw / 2, statY + 5, {
+        size: uiSize(8), bold: true, align: 'center', baseline: 'middle',
+        family: FONT_MONO, color: p.comboStreak >= 4 ? '#ffb45c' : '#fff5d0'
+      });
+    }
     this._drawGoldBadge(r, p.gold, statY, goldReserve);
 
     if (floor) {

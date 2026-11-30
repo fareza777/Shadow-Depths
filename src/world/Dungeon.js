@@ -93,6 +93,7 @@ export class Dungeon {
   // --- procedural floor list ------------------------------------------
   _buildFloorList() {
     if (this.mode === 'tutorial') return this._buildTutorialFloorList();
+    if (this.mode === 'blitz') return this._buildBlitzFloorList();
 
     const out = [];
     const biomeCount = this.biomes.length || 1;
@@ -178,6 +179,46 @@ export class Dungeon {
     // Seed-only roll with its own RNG: adding curses must not move a single
     // tile or spawn of any floor, or saved runs would reload into new layouts.
     for (const def of out) def.curse = rollDepthCurse(this.rng.seed, def);
+    return out;
+  }
+
+  /**
+   * Blitz Descent — 10-floor high-velocity mode (5–7 min run):
+   * cycles through 5 iconic biomes (2 floors each), Forge on F4 & F8,
+   * Sub-Boss on F5, and Final Boss Arena on F10!
+   */
+  _buildBlitzFloorList() {
+    const pickBiomes = ['forgotten_crypts', 'bone_garden', 'frozen_halls', 'magma_foundry', 'void_sanctum'];
+    const out = [];
+    for (let i = 0; i < 10; i++) {
+      const targetId = pickBiomes[Math.floor(i / 2)] || 'forgotten_crypts';
+      const biome = this.biomes.find((b) => b.id === targetId) || this.biomes[0] || {};
+      const floorNumber = i + 1;
+      const isForge = floorNumber === 4 || floorNumber === 8;
+      const isFinal = floorNumber === 10;
+      const specialEnemyId = floorNumber === 5 ? 'subboss_cairn_knight'
+        : isFinal ? 'boss_crypt_regent' : null;
+      const virtualIdx = i * 4; // accelerated progression curve
+      out.push({
+        index: i,
+        name: isFinal ? 'Blitz Sanctum Throne' : `${biome.name || 'Shadow Depths'} ${ROMAN[i] || floorNumber}`,
+        subtitle: `Blitz Floor ${floorNumber} of 10`,
+        atmosphere: biome.atmosphere || 'A fast, high-stakes descent.',
+        biomeId: biome.id || targetId,
+        mechanic: biome.mechanic || null,
+        type: isForge ? 'forge' : null,
+        enemyPool: biome.enemyPool || ['goblin_scout', 'cave_bat', 'reliquary_rat'],
+        enemyCount: isForge ? 0 : Math.min(12, enemyCountForFloor(virtualIdx, this.balance.difficultyCurve) + 1),
+        itemCount: isForge ? 4 : 7,
+        torchRadius: biome.torchRadius || 6,
+        wallPalette: biome.wallPalette,
+        floorPalette: biome.floorPalette,
+        depthScale: difficultyScaleForFloor(virtualIdx, this.balance.difficultyCurve),
+        specialEnemyId,
+        vaultDepthBoost: 6,
+        isFinalFloor: isFinal
+      });
+    }
     return out;
   }
 

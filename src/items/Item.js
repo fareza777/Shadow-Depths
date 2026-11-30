@@ -20,8 +20,11 @@ export class Item {
     this.slot = def.slot || null;
     this.spriteKey = def.spriteKey || 'item_default';
     this.stackable = !!def.stackable;
-    this.maxStack = def.maxStack || (this.stackable ? 9 : 1);
+    this.maxStack = def.maxStack || (this.stackable ? 20 : 1);
     this.count = Math.min(count, this.maxStack);
+    /** Weapon/armor Forge tempering rank (+1..+5) and tactical Core socket. */
+    this.temperLevel = def.temperLevel || 0;
+    this.socketCore = def.socketCore || null;
     // Clone stat bag so meta unlocks / equip never mutate shared JSON defs.
     this.stats = def.stats ? { ...def.stats } : null;
     this.effects = def.effects || null;

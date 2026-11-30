@@ -55,48 +55,58 @@ export class Pathfinding {
     if (start.x === goal.x && start.y === goal.y) return [start];
 
     const w = floor.width;
+    const h = floor.height;
+    const total = w * h;
     const startIdx = start.y * w + start.x;
     const goalIdx  = goal.y  * w + goal.x;
 
-    // Binary-heap open set keyed by f-score.
-    const open = new MinHeap();
-    open.push(startIdx, 0);
-
-    const cameFrom = new Map();
-    const gScore = new Map();
-    gScore.set(startIdx, 0);
+    // Zero-GC reusable typed-array workspace (generation-stamped for O(1) reset).
+    if (_wsSize < total) {
+      _wsSize = total;
+      _wsSeen = new Uint32Array(total);
+      _wsG = new Int32Array(total);
+      _wsParent = new Int32Array(total);
+      _wsGen = 0;
+    }
+    _wsGen = (_wsGen + 1) >>> 0;
+    if (_wsGen === 0) {
+      _wsSeen.fill(0);
+      _wsGen = 1;
+    }
+    const gen = _wsGen;
+    _wsHeap.clear();
+    _wsSeen[startIdx] = gen;
+    _wsG[startIdx] = 0;
+    _wsParent[startIdx] = -1;
+    _wsHeap.push(startIdx, 0);
 
     const passEnt = opts.canPassEntity;
     const ignoreWalls = !!opts.ignoreWalls;
+    const tiles = floor.tiles;
+    const gx = goal.x;
+    const gy = goal.y;
 
-    const maxPops = w * floor.height * 4;
+    const maxPops = Math.min(total * 2, 1600);
     let pops = 0;
-    while (open.size() > 0 && pops < maxPops) {
+    while (_wsHeap.size > 0 && pops < maxPops) {
       pops += 1;
-      const currentIdx = open.pop();
+      const currentIdx = _wsHeap.pop();
       if (currentIdx === goalIdx) {
-        return Pathfinding._reconstruct(cameFrom, currentIdx, w);
+        return Pathfinding._reconstructFlat(_wsParent, currentIdx, w, total);
       }
       const cx = currentIdx % w;
       const cy = (currentIdx - cx) / w;
-      const currentG = gScore.get(currentIdx);
+      const currentG = _wsG[currentIdx];
 
-      // 4-neighbours
       for (let dir = 0; dir < 4; dir++) {
-        const dx = DIRS[dir][0];
-        const dy = DIRS[dir][1];
-        const nx = cx + dx;
-        const ny = cy + dy;
-        if (!floor.inBounds(nx, ny)) continue;
+        const nx = cx + DIRS[dir][0];
+        const ny = cy + DIRS[dir][1];
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
 
-        const tile = floor.tiles[ny][nx];
-        // Wall check (wraith ignores).
+        const tile = tiles[ny][nx];
         if (!ignoreWalls && tile.isBlocking()) continue;
-        // For walking, must be walkable even if not blocking by sight rules.
         if (!ignoreWalls && !tile.isWalkable()) continue;
 
-        // Entity blocker check — but ALWAYS allow stepping onto the goal tile
-        // even if an entity is on it (so attack pathing works).
         const nIdx = ny * w + nx;
         if (nIdx !== goalIdx) {
           const ent = floor.entityAt(nx, ny);
@@ -104,31 +114,28 @@ export class Pathfinding {
         }
 
         const tentativeG = currentG + 1;
-        const known = gScore.get(nIdx);
-        if (known === undefined || tentativeG < known) {
-          cameFrom.set(nIdx, currentIdx);
-          gScore.set(nIdx, tentativeG);
-          const f = tentativeG + Pathfinding._heuristic(nx, ny, goal);
-          open.push(nIdx, f);
+        if (_wsSeen[nIdx] !== gen || tentativeG < _wsG[nIdx]) {
+          _wsSeen[nIdx] = gen;
+          _wsG[nIdx] = tentativeG;
+          _wsParent[nIdx] = currentIdx;
+          const f = tentativeG + Math.abs(nx - gx) + Math.abs(ny - gy);
+          _wsHeap.push(nIdx, f);
         }
       }
     }
     return null;
   }
 
-  static _heuristic(x, y, goal) {
-    return Math.abs(x - goal.x) + Math.abs(y - goal.y);
-  }
-
-  static _reconstruct(cameFrom, currentIdx, w) {
+  static _reconstructFlat(parent, currentIdx, w, maxSteps) {
     const path = [];
     let idx = currentIdx;
-    const maxSteps = w * (cameFrom.size + 1);
-    while (idx !== undefined && path.length < maxSteps) {
+    let steps = 0;
+    while (idx >= 0 && steps < maxSteps) {
+      steps++;
       const x = idx % w;
       const y = (idx - x) / w;
       path.push({ x, y });
-      idx = cameFrom.get(idx);
+      idx = parent[idx];
     }
     path.reverse();
     return path;
@@ -137,54 +144,69 @@ export class Pathfinding {
 
 const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
-/**
- * Minimal binary min-heap of (value:int, priority:number) pairs. Small and
- * specialized to avoid a generic priority-queue dependency.
- */
-class MinHeap {
-  constructor() {
-    this._data = []; // pairs of [priority, value]
+/** Pre-allocated flat binary min-heap (zero per-push array allocations). */
+class FlatMinHeap {
+  constructor(cap = 2048) {
+    this._val = new Int32Array(cap);
+    this._pri = new Int32Array(cap);
+    this.size = 0;
   }
-  size() { return this._data.length; }
-
+  clear() { this.size = 0; }
+  _grow() {
+    const nextCap = this._val.length * 2;
+    const nv = new Int32Array(nextCap);
+    const np = new Int32Array(nextCap);
+    nv.set(this._val);
+    np.set(this._pri);
+    this._val = nv;
+    this._pri = np;
+  }
   push(value, priority) {
-    this._data.push([priority, value]);
-    this._bubbleUp(this._data.length - 1);
-  }
-
-  pop() {
-    if (this._data.length === 0) return undefined;
-    const top = this._data[0];
-    const last = this._data.pop();
-    if (this._data.length > 0) {
-      this._data[0] = last;
-      this._sinkDown(0);
-    }
-    return top[1];
-  }
-
-  _bubbleUp(i) {
-    const d = this._data;
+    if (this.size >= this._val.length) this._grow();
+    let i = this.size++;
+    const val = this._val;
+    const pri = this._pri;
+    val[i] = value;
+    pri[i] = priority;
     while (i > 0) {
-      const parent = (i - 1) >> 1;
-      if (d[i][0] >= d[parent][0]) break;
-      [d[i], d[parent]] = [d[parent], d[i]];
-      i = parent;
+      const p = (i - 1) >> 1;
+      if (pri[p] <= pri[i]) break;
+      const tv = val[p], tp = pri[p];
+      val[p] = val[i]; pri[p] = pri[i];
+      val[i] = tv; pri[i] = tp;
+      i = p;
     }
   }
-
-  _sinkDown(i) {
-    const d = this._data;
-    const len = d.length;
-    for (;;) {
-      let smallest = i;
-      const l = 2 * i + 1;
-      const r = 2 * i + 2;
-      if (l < len && d[l][0] < d[smallest][0]) smallest = l;
-      if (r < len && d[r][0] < d[smallest][0]) smallest = r;
-      if (smallest === i) break;
-      [d[i], d[smallest]] = [d[smallest], d[i]];
-      i = smallest;
+  pop() {
+    if (this.size === 0) return -1;
+    const val = this._val;
+    const pri = this._pri;
+    const top = val[0];
+    const n = --this.size;
+    if (n > 0) {
+      val[0] = val[n];
+      pri[0] = pri[n];
+      let i = 0;
+      for (;;) {
+        const l = i * 2 + 1;
+        const r = l + 1;
+        let s = i;
+        if (l < n && pri[l] < pri[s]) s = l;
+        if (r < n && pri[r] < pri[s]) s = r;
+        if (s === i) break;
+        const tv = val[s], tp = pri[s];
+        val[s] = val[i]; pri[s] = pri[i];
+        val[i] = tv; pri[i] = tp;
+        i = s;
+      }
     }
+    return top;
   }
 }
+
+let _wsSize = 0;
+let _wsSeen = null;
+let _wsG = null;
+let _wsParent = null;
+let _wsGen = 0;
+const _wsHeap = new FlatMinHeap(2048);

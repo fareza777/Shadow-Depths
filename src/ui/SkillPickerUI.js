@@ -341,9 +341,8 @@ export class SkillPickerUI {
     this.player.applySkill(skill.id, skill);
     // Recompute emergent tag synergies from the full owned set.
     const pool = (this.content.skills && this.content.skills.skills) || [];
-    this.player.setSynergyMods(
-      computeSynergyMods(this.player.skills, skillsById(pool)).mods
-    );
+    const syn = computeSynergyMods(this.player.skills, skillsById(pool));
+    this.player.setSynergyMods(syn.mods, syn.duos);
     this.bus.emit('skill:chosen', { skill });
     this.pending -= 1;
     if (this.pending > 0) {

@@ -48,6 +48,7 @@ const MENU_LABEL_KEYS = {
 
 const MENU = [
   { id: 'newRun',   icon: '⚔', labelKey: 'title.newrun',   sub: 'Enter the Depths', hero: true },
+  { id: 'blitz',    icon: '⚡', label: 'BLITZ 10F',          sub: '5-min · 2.5× loot', banner: true },
   { id: 'rewards',  icon: '◈', label: 'REWARDS',            sub: 'Daily & Offline',  banner: true },
   { id: 'daily',    icon: '☼', labelKey: 'title.daily',    sub: '' },
   { id: 'shop',     icon: '⚒', labelKey: 'title.shop',     sub: '' },
@@ -642,6 +643,9 @@ export class TitleScreen {
     else if (id === 'newRun') {
       // Open the character picker; it emits request:newRun with heroKind.
       this.bus.emit('request:openCharacterSelect', { mode: 'normal' });
+    }
+    else if (id === 'blitz') {
+      this.bus.emit('request:openCharacterSelect', { mode: 'blitz' });
     }
     else if (id === 'tutorial') {
       this.bus.emit('request:openCharacterSelect', { mode: 'tutorial' });

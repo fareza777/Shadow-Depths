@@ -229,7 +229,8 @@ export class RunPersistence {
     }
     // Rebuild emergent skill-tag synergies from the restored skill set.
     if (typeof player.setSynergyMods === 'function') {
-      player.setSynergyMods(computeSynergyMods(player.skills, definitions).mods);
+      const syn = computeSynergyMods(player.skills, definitions);
+      player.setSynergyMods(syn.mods, syn.duos);
     }
     player.xpMultiplier = snap.xpMultiplier ?? 1;
     player.skillLifesteal = snap.skillLifesteal || 0;

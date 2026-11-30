@@ -16,6 +16,8 @@ export const Layout = {
   // px; the canvas bitmap is `logical * dpr` so text/sprites/tiles render
   // crisp on retina/phone panels. Capped at 2 to bound fill-rate.
   dpr: 1,
+  // World camera zoom multiplier (1.48× portrait heroic scale by default).
+  worldZoom: 1.48,
   safeTop: 0,
   safeBottom: 0,
   safeLeft: 0,

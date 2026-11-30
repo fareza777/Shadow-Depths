@@ -36,6 +36,90 @@ export function loadRecipes(json) {
 
 export function listRecipes() { return RECIPES; }
 export function getRecipe(id) { return RECIPE_BY_ID.get(id) || null; }
+
+/** Tactical weapon cores that can be socketed at any Forge anvil. */
+export const WEAPON_CORES = Object.freeze({
+  ember: {
+    id: 'ember',
+    name: 'Ember Core',
+    detail: 'Infuses weapon with Burn on hit (+2 fire DoT).',
+    costGold: 20,
+    onHit: { type: 'applyStatus', status: 'burn', value: 2, duration: 3, chance: 0.45 }
+  },
+  frost: {
+    id: 'frost',
+    name: 'Frost Core',
+    detail: 'Infuses weapon with Chill/Slow on hit.',
+    costGold: 20,
+    onHit: { type: 'applyStatus', status: 'slow', value: 2, duration: 2, chance: 0.5 }
+  },
+  whetstone: {
+    id: 'whetstone',
+    name: 'Whetstone Core',
+    detail: 'Hones edge for +12% Crit chance.',
+    costGold: 20,
+    critBonus: 0.12
+  }
+});
+
+export function temperCost(weapon) {
+  const rank = weapon?.temperLevel || 0;
+  return { gold: 15 + rank * 10, scrap: 1 + Math.floor(rank / 2), maxRank: 5 };
+}
+
+/**
+ * Temper the player's equipped weapon (+1..+5): permanently adds +1 ATK and
+ * +2% Crit per rank so players grow attached to their signature run weapon!
+ */
+export function temperWeapon(player, weapon = player?.weapon) {
+  if (!player || !weapon || weapon.slot !== 'weapon') {
+    return { ok: false, reason: 'No weapon equipped.' };
+  }
+  const rank = weapon.temperLevel || 0;
+  const cost = temperCost(weapon);
+  if (rank >= cost.maxRank) return { ok: false, reason: 'Weapon is already at max temper (+5).' };
+  const haveScrap = player.materialCount?.('scrap_iron') ?? 0;
+  if ((player.gold || 0) < cost.gold || haveScrap < cost.scrap) {
+    return { ok: false, reason: `Need ${cost.gold}g & ${cost.scrap} Scrap Iron.` };
+  }
+  player.gold -= cost.gold;
+  player.consumeMaterial?.('scrap_iron', cost.scrap);
+  weapon.temperLevel = rank + 1;
+  weapon.stats = weapon.stats || {};
+  weapon.stats.atk = (weapon.stats.atk || 0) + 1;
+  weapon.stats.critBonus = +((weapon.stats.critBonus || 0) + 0.02).toFixed(3);
+  const baseName = String(weapon.name || 'Weapon').replace(/\s+\+\d+$/, '');
+  weapon.name = `${baseName} +${weapon.temperLevel}`;
+  return { ok: true, weapon, rank: weapon.temperLevel };
+}
+
+/** Socket one tactical core (Ember / Frost / Whetstone) into the equipped weapon. */
+export function socketWeaponCore(player, coreId, weapon = player?.weapon) {
+  const core = WEAPON_CORES[coreId];
+  if (!player || !weapon || weapon.slot !== 'weapon' || !core) {
+    return { ok: false, reason: 'Invalid weapon or core.' };
+  }
+  if (weapon.socketCore === coreId) {
+    return { ok: false, reason: `${core.name} is already socketed.` };
+  }
+  if ((player.gold || 0) < core.costGold) {
+    return { ok: false, reason: `Need ${core.costGold}g.` };
+  }
+  player.gold -= core.costGold;
+  // Remove previous whetstone crit bonus if swapping cores.
+  if (weapon.socketCore === 'whetstone' && weapon.stats?.critBonus) {
+    weapon.stats.critBonus = Math.max(0, +(weapon.stats.critBonus - 0.12).toFixed(3));
+  }
+  weapon.socketCore = coreId;
+  if (core.critBonus) {
+    weapon.stats = weapon.stats || {};
+    weapon.stats.critBonus = +((weapon.stats.critBonus || 0) + core.critBonus).toFixed(3);
+  }
+  if (core.onHit) {
+    weapon.onHit = [...(weapon.onHit || []).filter((e) => !e._fromCore), { ...core.onHit, _fromCore: true }];
+  }
+  return { ok: true, weapon, core };
+}
 const BIOME_MATERIALS = {
   forgotten_crypts: ['scrap_iron', 'crypt_dust'],
   iron_stronghold: ['scrap_iron', 'iron_chip'],

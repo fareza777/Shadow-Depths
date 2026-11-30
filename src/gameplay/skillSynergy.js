@@ -19,6 +19,37 @@ const TAG_MODS = {
 
 export const SYNERGY_TAGS = Object.keys(TAG_MODS);
 
+/**
+ * Duo Synergy Capstones: pairing 2+ skills across two families unlocks
+ * transformative combat perks (Hades Duo-style build identity!).
+ */
+export const DUO_SYNERGIES = Object.freeze([
+  {
+    id: 'juggernaut',
+    name: 'Juggernaut',
+    tags: ['fury', 'ward'],
+    detail: 'Parry unleashes a 3×3 shockwave + Shattered (-2 DEF).'
+  },
+  {
+    id: 'executioner',
+    name: 'Executioner',
+    tags: ['fury', 'hunt'],
+    detail: 'Kills grant +1 ATK buff & reduce skill cooldown by 1.'
+  },
+  {
+    id: 'sentinel',
+    name: 'Sentinel',
+    tags: ['ward', 'hunt'],
+    detail: 'Standing beside a wall/pillar cuts incoming damage by 20%.'
+  },
+  {
+    id: 'wildfire',
+    name: 'Wildfire',
+    tags: ['fury', 'arcane'],
+    detail: 'Crits ignite foes & scorch adjacent enemies.'
+  }
+]);
+
 /** Build a quick id → def lookup from a skills list. */
 export function skillsById(skillList = []) {
   const map = {};
@@ -29,7 +60,7 @@ export function skillsById(skillList = []) {
 /**
  * @param {string[]} skillIds owned skill ids
  * @param {Object<string,{tags?:string[]}>} defsById id → skill def
- * @returns {{ mods:{atk:number,def:number,dex:number,critBonus:number}, active:Array }}
+ * @returns {{ mods:{atk:number,def:number,dex:number,critBonus:number}, active:Array, duos:Array }}
  */
 export function computeSynergyMods(skillIds = [], defsById = {}) {
   const counts = {};
@@ -53,5 +84,8 @@ export function computeSynergyMods(skillIds = [], defsById = {}) {
       active.push({ tag, label: m.label, count: cnt, tier, stat: m.stat, amount: add });
     }
   }
-  return { mods, active };
+  const duos = DUO_SYNERGIES.filter(
+    (d) => (counts[d.tags[0]] || 0) >= 2 && (counts[d.tags[1]] || 0) >= 2
+  );
+  return { mods, active, duos };
 }

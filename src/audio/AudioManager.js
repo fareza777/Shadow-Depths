@@ -68,6 +68,26 @@ export class AudioManager {
     this.bus.on('entity:moved', ({ entity }) => {
       if (entity?.kind === 'player') this.play('footstep');
     });
+    this.bus.on('combat:guard', () => {
+      this.play('guard');
+      this._vibrate(10);
+    });
+    this.bus.on('combat:parry', () => {
+      this.play('parry');
+      this._vibrate([14, 18, 22]);
+    });
+    this.bus.on('combat:wallSlam', () => {
+      this.play('wallSlam');
+      this._vibrate([18, 22, 26]);
+    });
+    this.bus.on('crate:broken', () => {
+      this.play('crateBreak');
+      this._vibrate(12);
+    });
+    this.bus.on('boss:intro', () => {
+      this.play('bossIntro');
+      this._vibrate([22, 30, 40]);
+    });
     this.bus.on('floor:entered', ({ biomeId, index }) => {
       this.play('floorEntry');
       this._ambientBiome = biomeId || biomeIdForFloor(index || 0);

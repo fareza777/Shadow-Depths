@@ -33,6 +33,7 @@ export function drawTelegraphs(ctx, floor, player, camera, opts = {}) {
   ctx.rect(viewportX(), viewportY(), viewportW(), viewportH());
   ctx.clip();
   ctx.translate(cam.x, cam.y);
+  if (cam.zoom && cam.zoom !== 1) ctx.scale(cam.zoom, cam.zoom);
 
   for (const e of floor.enemies()) {
     if (e.isDead) continue;

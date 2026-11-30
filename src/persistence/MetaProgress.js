@@ -34,6 +34,9 @@ const DEFAULT_META = Object.freeze({
     lastClaimDate: null,
     streak: 0
   },
+  // Hero Mastery XP per heroKind (ranks 1..10, 100 XP per rank) + Iron Seal ascension.
+  heroMastery: {},
+  bestFloorReached: 0,
   lastActiveAt: 0,
   settings: {
     volume: 0.6,
@@ -48,6 +51,7 @@ const DEFAULT_META = Object.freeze({
     textScale: 1,
     graphicsQuality: 'high',
     theme: 'dark',
+    ironSeal: 0,
     seenIntro: false
   },
   // Play Store one-time unlock. Pre-0.3.0 this meant "floors 11+ unlocked";
@@ -116,9 +120,35 @@ export class MetaProgress {
     if (!this._state[field]) this._state[field] = [];
     if (this._state[field].includes(id)) return;
     this._state[field].push(id);
-    // Save lazily — discovery happens often, no need to hit storage on
-    // every single one. We persist on recordRun and setSetting.
-    this.bus?.emit('codex:discovered', { field, id });
+    // Reward Codex curiosity with small immediate discovery coins.
+    const bounty = field === 'discoveredBiomes' ? 10 : 3;
+    this._state.coins = (this._state.coins || 0) + bounty;
+    this.bus?.emit('codex:discovered', { field, id, bounty });
+    this.bus?.emit('meta:coins', { earned: bounty, total: this._state.coins, source: 'codex' });
+  }
+
+  /** Mastery rank (1..10) & XP progress for a hero class. */
+  heroMasteryInfo(heroKind = 'vigil') {
+    const xp = Math.max(0, Number(this._state.heroMastery?.[heroKind] || 0));
+    const rank = Math.min(10, 1 + Math.floor(xp / 100));
+    const into = rank >= 10 ? 100 : (xp % 100);
+    return {
+      rank,
+      xp,
+      into,
+      need: 100,
+      hpBonus: (rank - 1) * 2,
+      atkBonus: rank >= 4 ? 1 : 0,
+      defBonus: rank >= 6 ? 1 : 0,
+      cdReduction: rank >= 8 ? 1 : 0,
+      torchBonus: rank >= 10 ? 1 : 0,
+      critBonus: rank >= 10 ? 0.04 : 0
+    };
+  }
+
+  maxUnlockedIronSeal() {
+    const best = Number(this._state.bestFloorReached || 0);
+    return Math.max(0, Math.min(5, Math.floor(best / 5)));
   }
 
   /** Load from storage. Returns the meta payload (also stored internally). */
@@ -173,7 +203,8 @@ export class MetaProgress {
     // First-run milestone bonus (+25) ensures a player can afford their first
     // Emporium upgrade immediately after Run 1.
     const magnetLevels = (this._state.shopUpgrades?.coin_magnet || 0);
-    const coinMult = 1 + magnetLevels * 0.20;
+    const activeSeal = Math.max(0, Math.min(5, Number(this._state.settings?.ironSeal || 0)));
+    const coinMult = (1 + magnetLevels * 0.20) * (1 + activeSeal * 0.25);
     const baseCoins = Math.floor((score / COINS_PER_SCORE) * coinMult);
     const firstRunBonus = wasFirstRun ? 25 : 0;
     const coinsEarned = baseCoins + firstRunBonus;
@@ -181,6 +212,22 @@ export class MetaProgress {
     runSummary.coinsEarned = coinsEarned;
     if (firstRunBonus > 0) runSummary.firstRunBonus = firstRunBonus;
     this._state.lastActiveAt = Date.now();
+
+    // Update Hero Mastery XP & deepest floor record (unlocks Iron Seals).
+    const heroKind = runSummary.heroKind || this._state.settings?.lastHero || 'vigil';
+    const masteryGain = Math.max(
+      10,
+      (runSummary.floorsCleared || 0) * 20
+      + (runSummary.enemiesDefeated || 0) * 4
+      + (!runSummary.died ? 120 : 0)
+    );
+    if (!this._state.heroMastery) this._state.heroMastery = {};
+    this._state.heroMastery[heroKind] = (this._state.heroMastery[heroKind] || 0) + masteryGain;
+    runSummary.masteryGain = masteryGain;
+    const reached = Number(runSummary.floorReached || ((runSummary.floorsCleared || 0) + 1));
+    if (reached > (this._state.bestFloorReached || 0)) {
+      this._state.bestFloorReached = reached;
+    }
 
     // Daily seed best score, if the run was a daily mode.
     if (runSummary.mode === 'daily') {

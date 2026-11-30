@@ -15,7 +15,7 @@ export const DEFAULT_BALANCE = Object.freeze({
     startDEF: 1,
     startDEX: 2,
     startGold: 0,
-    inventorySlots: 9
+    inventorySlots: 12
   },
 
   // Level-up: xpNeeded = xpBase * (level ^ xpExponent)

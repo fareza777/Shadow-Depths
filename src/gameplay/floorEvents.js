@@ -35,16 +35,16 @@ export const INTERACT_EVENT_KINDS = new Set([
 ]);
 
 export const EVENT_LABELS = {
-  shrine: 'Wayside Pedestal',
+  shrine: 'Wayfarer Cache',
   trap_room: 'Trap Vault',
-  merchant: 'Wandering Merchant',
-  rest_alcove: 'Rest Alcove',
+  merchant: 'Wandering Quartermaster',
+  rest_alcove: 'Campfire Alcove',
   ambush_gate: 'Ambush Gate',
   elite_patrol: 'Elite Patrol',
   hazard_zone: 'Hazard Zone',
-  mystery_chest: 'Mystery Chest',
-  altar_sacrifice: 'Stone Offering Table',
-  lore_omen: 'Marker Stone'
+  mystery_chest: 'Iron Strongbox',
+  altar_sacrifice: 'Expedition Ledger',
+  lore_omen: 'Carved Milestone'
 };
 
 /** Pedestal choices shown in FloorEventPanel. */

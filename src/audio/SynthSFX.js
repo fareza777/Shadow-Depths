@@ -24,64 +24,63 @@
 
 export const SynthSFX = {
   footstep(ctx, master) {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(70 + Math.random() * 20, ctx.currentTime);
-    gain.gain.setValueAtTime(0.18, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
-    osc.connect(gain).connect(master);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.06);
+    // Organic boot-on-flagstone grit crunch (pure non-musical foley).
+    const pitch = 380 + Math.random() * 180;
+    playFilteredNoise(ctx, master, 0.042, 0.11, pitch, 'bandpass', 1.4);
+    playImpactThud(ctx, master, 88 + Math.random() * 16, 40, 0.038, 0.09, 0);
   },
 
   playerAttack(ctx, master) {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(380, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(120, ctx.currentTime + 0.08);
-    gain.gain.setValueAtTime(0.22, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
-    osc.connect(gain).connect(master);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.09);
+    // Crisp steel air-slice whoosh (pure non-musical foley).
+    playFilteredNoise(ctx, master, 0.095, 0.20, 1450 + Math.random() * 250, 'bandpass', 1.3);
+    playFilteredNoise(ctx, master, 0.055, 0.12, 3200, 'highpass', 1.1, 0.015);
   },
 
   hit(ctx, master) {
-    const t = ctx.currentTime;
-    // sine body
-    const osc = ctx.createOscillator();
-    const g1 = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(180, t);
-    osc.frequency.exponentialRampToValueAtTime(50, t + 0.06);
-    g1.gain.setValueAtTime(0.35, t);
-    g1.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
-    osc.connect(g1).connect(master);
-    osc.start(t);
-    osc.stop(t + 0.07);
-
-    // noise click
-    playNoiseBurst(ctx, master, 0.06, 0.15);
+    // Blunt impact thud + armor leather crack.
+    playImpactThud(ctx, master, 155, 48, 0.075, 0.30, 0);
+    playNoiseBurst(ctx, master, 0.06, 0.16);
   },
 
   crit(ctx, master) {
-    const t = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    const shaper = ctx.createWaveShaper();
-    shaper.curve = makeDistortionCurve(40);
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(220, t);
-    osc.frequency.linearRampToValueAtTime(660, t + 0.1);
-    gain.gain.setValueAtTime(0.3, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
-    osc.connect(shaper).connect(gain).connect(master);
-    osc.start(t);
-    osc.stop(t + 0.13);
-    // a hit underneath for body
-    playNoiseBurst(ctx, master, 0.08, 0.2);
+    // Heavy armor-rending impact + crisp steel spark burst (non-musical).
+    playImpactThud(ctx, master, 210, 42, 0.13, 0.36, 0);
+    playFilteredNoise(ctx, master, 0.09, 0.24, 2400, 'bandpass', 2.4, 0.01);
+    playNoiseBurst(ctx, master, 0.10, 0.22);
+  },
+
+  guard(ctx, master) {
+    // Heavy shield brace lock-in.
+    playImpactThud(ctx, master, 140, 62, 0.09, 0.22, 0);
+    playFilteredNoise(ctx, master, 0.065, 0.15, 1900, 'bandpass', 3.0, 0.01);
+  },
+
+  parry(ctx, master) {
+    // Sharp steel-on-steel deflection clang + kinetic burst.
+    playFilteredNoise(ctx, master, 0.09, 0.26, 3600, 'bandpass', 4.5, 0);
+    playFilteredNoise(ctx, master, 0.11, 0.18, 1750, 'bandpass', 2.8, 0.02);
+    playImpactThud(ctx, master, 190, 72, 0.09, 0.24, 0);
+  },
+
+  wallSlam(ctx, master) {
+    // Heavy stone-crushing slam + rubble scatter.
+    playImpactThud(ctx, master, 120, 32, 0.22, 0.34, 0);
+    playFilteredNoise(ctx, master, 0.18, 0.20, 520, 'lowpass', 1.1, 0.02);
+    playFilteredNoise(ctx, master, 0.12, 0.12, 1800, 'bandpass', 2.0, 0.06);
+  },
+
+  crateBreak(ctx, master) {
+    // Splintering timber + cracking barrel burst.
+    playImpactThud(ctx, master, 145, 52, 0.11, 0.24, 0);
+    playFilteredNoise(ctx, master, 0.13, 0.22, 1150, 'bandpass', 1.6, 0);
+    playFilteredNoise(ctx, master, 0.08, 0.15, 2900, 'highpass', 1.2, 0.04);
+  },
+
+  bossIntro(ctx, master) {
+    // Massive portcullis thud + hollow cavern wind rush.
+    playImpactThud(ctx, master, 72, 24, 0.65, 0.32, 0);
+    playFilteredNoise(ctx, master, 0.85, 0.20, 260, 'lowpass', 0.9, 0.04);
+    playFilteredNoise(ctx, master, 0.55, 0.14, 1400, 'bandpass', 1.8, 0.18);
   },
 
   pickup(ctx, master) {
@@ -205,15 +204,4 @@ function playImpactThud(ctx, master, startHz, endHz, duration, gainLevel, delay 
   osc.connect(gain).connect(master);
   osc.start(t);
   osc.stop(t + duration + 0.02);
-}
-
-function makeDistortionCurve(amount) {
-  const n = 256;
-  const curve = new Float32Array(n);
-  const deg = Math.PI / 180;
-  for (let i = 0; i < n; i++) {
-    const x = (i * 2) / n - 1;
-    curve[i] = ((3 + amount) * x * 20 * deg) / (Math.PI + amount * Math.abs(x));
-  }
-  return curve;
 }

@@ -499,7 +499,7 @@ export class MobileControls {
       aimTarget ? `${aimTarget.name}:${aimTarget.distance}:${aimTarget.dir}` : '',
       autoExploring ? 1 : 0,
       castReady ? 1 : 0,
-      spell ? `${spell.name}:${spell.cooldown}` : '',
+      spell ? `${spell.name}:${spell.cooldown}:${spell.overdrive ? 1 : 0}` : '',
       canDescend ? 1 : 0
     ].join('|');
     const stackRect = { x: LAYOUT.actX - 2, y: LAYOUT.actY - 2, w: LAYOUT.actW + 4, h: LAYOUT.actStackH + 4 };
@@ -512,7 +512,7 @@ export class MobileControls {
                       : true;
         const glow = enabled
           ? (a.key === 'aim'  ? (aimTarget ? `${IRON.ember}99` : autoExploring ? `${IRON.brass}aa` : null)
-           : a.key === 'cast' ? `${IRON.rune}aa`
+           : a.key === 'cast' ? (spell?.overdrive ? '#ffe082dd' : `${IRON.rune}aa`)
            : a.key === 'descend' ? `${IRON.brass}66`
            : null)
           : null;
@@ -590,20 +590,21 @@ export class MobileControls {
     const ctx = r.ctx;
     const cy = a.y + a.h / 2;
     const spell = this._ctx?.spell || null;
+    const overdrive = !!spell?.overdrive && ready;
     drawBrassJewel(ctx, a.x + 18, cy, 13, {
       pressed,
-      variant: ready ? 'rune' : 'brass',
-      glyph: '✷'
+      variant: overdrive ? 'brass' : (ready ? 'rune' : 'brass'),
+      glyph: overdrive ? '★' : '✷'
     });
-    const labelCol = ready ? IRON.bone : IRON.boneDim;
+    const labelCol = overdrive ? '#fff5d0' : (ready ? IRON.bone : IRON.boneDim);
     let sub = '—';
     if (spell) {
-      sub = spell.cooldown > 0
-        ? `cd ${spell.cooldown}`
+      sub = overdrive ? 'OVERDRIVE!'
+        : spell.cooldown > 0 ? `cd ${spell.cooldown}`
         : spell.name;
     }
-    MobileControls._drawActionText(r, a, 'SKILL', sub, labelCol,
-      ready ? IRON.rune : IRON.boneDim, !ready);
+    MobileControls._drawActionText(r, a, overdrive ? 'BURST' : 'SKILL', sub, labelCol,
+      overdrive ? '#ffe082' : (ready ? IRON.rune : IRON.boneDim), !ready);
   }
 
   _renderSideButton(r, a, pressed, enabled) {
